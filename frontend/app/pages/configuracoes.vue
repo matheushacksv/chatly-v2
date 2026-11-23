@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { TabsItem } from '@nuxt/ui'
-import type { Agent, AutoFollowup, AutoRule, AutoTemplate, PipedriveField, Credential, Invite, Member, PipedriveConfig, PipedrivePipeline, Tag, TagColor, WhatsAppAccount } from '~/types/api'
+import type { Agent, AutoFollowup, AutoRule, AutoTemplate, PipedriveEvent, PipedriveField, Credential, Invite, Member, PipedriveConfig, PipedrivePipeline, Tag, TagColor, WhatsAppAccount } from '~/types/api'
 
 // ?tab= abre direto numa aba (ex.: link "Gerenciar respostas rápidas" do chat)
 const tab = ref(String(useRoute().query.tab || 'credenciais'))
@@ -528,6 +528,44 @@ async function saveFieldMap() {
   }
 }
 
+// ---- auditoria: o que falhou ou ficou de fora na integração, com reprocessar ----
+const pdEvents = ref<PipedriveEvent[]>([])
+const loadingEvents = ref(false)
+const reprocessing = ref<number | null>(null)
+const fix = reactive({ phone: '', field: '', value: '' })
+const eventDateFmt = new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+
+async function loadEvents() {
+  loadingEvents.value = true
+  try {
+    pdEvents.value = await api<PipedriveEvent[]>(`/companies/${companyId.value}/pipedrive/events`)
+  } catch (error) {
+    toast.add({ title: apiErrorDetail(error, 'Falha ao carregar auditoria'), color: 'error' })
+  } finally {
+    loadingEvents.value = false
+  }
+}
+watch(() => pipedrive.value?.id, id => id && loadEvents())
+
+function openReprocess(event: PipedriveEvent) {
+  reprocessing.value = reprocessing.value === event.id ? null : event.id
+  Object.assign(fix, { phone: '', field: '', value: '' })
+}
+
+async function reprocess(event: PipedriveEvent) {
+  try {
+    const { result } = await api<{ result: string }>(`/companies/${companyId.value}/pipedrive/events/${event.id}/reprocess`, {
+      method: 'POST',
+      body: { phone: fix.phone, fields: fix.field && fix.value ? { [fix.field]: fix.value } : {} }
+    })
+    toast.add({ title: `Reprocessado: ${result}`, color: result.startsWith('falhou') ? 'warning' : 'success' })
+    reprocessing.value = null
+    await loadEvents()
+  } catch (error) {
+    toast.add({ title: apiErrorDetail(error, 'Falha ao reprocessar'), color: 'error' })
+  }
+}
+
 async function disconnectPipedrive() {
   const ok = await confirmModal({
     title: 'Desconectar o Pipedrive?',
@@ -799,6 +837,62 @@ async function disconnectPipedrive() {
                     @click="saveAutoOpen()"
                   />
                 </div>
+              </div>
+
+              <div class="rounded-lg ring-1 ring-default p-4 space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                  <h3 class="font-semibold flex items-center gap-1.5">
+                    Auditoria
+                    <AppTip text="O que falhou ou ficou de fora nos últimos 30 dias, com o motivo: erro do Pipedrive, telefone inválido, template recusado, fora do horário. Reprocessar roda de novo com o negócio como está agora no Pipedrive, e dá para corrigir o telefone ou um campo do contato antes" />
+                  </h3>
+                  <UButton icon="i-lucide-refresh-cw" variant="ghost" color="neutral" size="xs" aria-label="Atualizar" :loading="loadingEvents" @click="loadEvents()" />
+                </div>
+                <p v-if="!pdEvents.length" class="text-sm text-muted">
+                  Nenhuma falha registrada.
+                </p>
+                <ul v-else class="divide-y divide-default max-h-96 overflow-y-auto">
+                  <li v-for="event in pdEvents" :key="event.id" class="py-2 space-y-2">
+                    <div class="flex items-start gap-2">
+                      <UBadge :color="event.level === 'error' ? 'error' : 'neutral'" variant="subtle" size="sm" class="shrink-0">
+                        {{ event.level === 'error' ? 'Erro' : 'Ignorado' }}
+                      </UBadge>
+                      <div class="flex-1 min-w-0 text-sm">
+                        <p>
+                          <span class="font-medium">{{ event.step }}</span>
+                          <span v-if="event.deal_id" class="text-muted"> · negócio {{ event.deal_id }}</span>
+                          <span v-if="event.contact_name" class="text-muted"> · {{ event.contact_name }}</span>
+                        </p>
+                        <p class="text-muted break-words">
+                          {{ event.message }}
+                        </p>
+                        <p class="text-xs text-dimmed">
+                          {{ eventDateFmt.format(new Date(event.created_at)) }}
+                          <span v-if="event.reprocessed_at"> · reprocessado {{ eventDateFmt.format(new Date(event.reprocessed_at)) }}</span>
+                        </p>
+                      </div>
+                      <UButton
+                        v-if="event.deal_id || event.step === 'Nota da IA'"
+                        label="Reprocessar"
+                        icon="i-lucide-rotate-ccw"
+                        variant="ghost"
+                        size="xs"
+                        @click="openReprocess(event)"
+                      />
+                    </div>
+                    <form v-if="reprocessing === event.id" class="flex flex-wrap items-end gap-2 pl-2" @submit.prevent="reprocess(event)">
+                      <UFormField v-if="event.step === 'Negócio recebido'" label="Telefone (opcional)">
+                        <UInput v-model="fix.phone" placeholder="11 98888-7777" class="w-40" />
+                      </UFormField>
+                      <UFormField v-if="event.contact_id || event.step === 'Negócio recebido'" label="Campo do contato (opcional)">
+                        <div class="flex gap-2">
+                          <USelect v-model="fix.field" :items="contactFieldItems" placeholder="Campo" class="w-36" />
+                          <UInput v-model="fix.value" placeholder="Valor" class="w-36" />
+                        </div>
+                      </UFormField>
+                      <UButton type="submit" label="Rodar de novo" size="sm" />
+                    </form>
+                  </li>
+                </ul>
               </div>
             </template>
           </section>

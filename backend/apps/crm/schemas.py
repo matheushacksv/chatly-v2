@@ -2,7 +2,7 @@ from typing import Literal
 
 from ninja import Field, ModelSchema, Schema
 
-from apps.crm.models import PipedriveAccount
+from apps.crm.models import PipedriveAccount, PipedriveEvent
 
 
 class PipedriveConnectDTO(Schema):
@@ -142,3 +142,25 @@ class ActivityOutDTO(Schema):
     type: str | None = None
     due_date: str | None = None
     done: bool = False
+
+
+class PipedriveEventOutDTO(ModelSchema):
+    contact_id: int | None = None
+    contact_name: str = ''
+
+    class Meta:
+        model = PipedriveEvent
+        fields = ['id', 'level', 'step', 'message', 'deal_id', 'reprocessed_at', 'created_at']
+
+    @staticmethod
+    def resolve_contact_name(obj):
+        return (obj.contact.name or 'Sem nome') if obj.contact else ''
+
+
+class ReprocessDTO(Schema):
+    phone: str = ''
+    fields: dict[str, str] = {}
+
+
+class ReprocessOutDTO(Schema):
+    result: str

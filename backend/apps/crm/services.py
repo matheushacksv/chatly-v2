@@ -13,12 +13,12 @@ from apps.chats import events
 from apps.chats.models import Contact, Message, WhatsAppAccount
 from apps.agents.services import next_ai_opening
 from apps.chats.services import (
-    CONVERSATION_IDLE,
+    CONVERSATION_IDLE, resume_ai,
     _field_keys, _merge_import_fields, find_contact, get_template_send_info, normalize_number, send_template_message,
 )
 from apps.companies import plans
 from apps.crm import pipedrive
-from apps.crm.models import DealOpening, PipedriveAccount
+from apps.crm.models import DealOpening, PipedriveAccount, PipedriveEvent
 from core.exceptions import DomainError, NotFound, PipedriveError, ValidationError
 
 logger = logging.getLogger(__name__)
@@ -58,14 +58,77 @@ def _first_phone(person: dict) -> str:
     return primary.get('value') or ''
 
 
-def ingest_deal_event(pd: PipedriveAccount, action: str, data: dict, previous: dict | None, change_source: str = '') -> Contact | None:
+AUDIT_KEEP = timedelta(days=30)
+
+
+def audit(pd: PipedriveAccount, step: str, message: str, *, deal_id=None, contact=None, level=PipedriveEvent.ERROR) -> None:
+    """Registra na auditoria da integração o que falhou ou ficou de fora; o log do servidor ninguém vê."""
+    logger.warning('pipedrive %s (negócio %s): %s', step, deal_id, message)
+    PipedriveEvent.objects.create(pipedrive_account=pd, step=step, message=message[:2000], deal_id=deal_id, contact=contact, level=level)
+
+
+def list_events(company) -> list[PipedriveEvent]:
+    pd = get_pipedrive_account(company)
+    return list(pd.events.select_related('contact')[:200])
+
+
+def reprocess_event(company, event_id: int, phone: str = '', fields: dict | None = None) -> str:
+    """Roda de novo o passo que falhou, com o negócio como está agora no Pipedrive. Devolve o resultado em texto."""
+    pd = get_pipedrive_account(company)
+    event = pd.events.filter(pk=event_id).first()
+    if event is None:
+        raise NotFound('evento não encontrado')
+    started = timezone.now()
+    if fields and event.contact_id:
+        _merge_import_fields(event.contact, fields, _field_keys(company))
+    if event.step == 'Nota da IA' and event.contact_id:
+        from apps.crm import tasks  # tasks importa services
+
+        tasks.note_ai_conversation.delay(event.contact_id)
+        result = 'nota da IA na fila'
+    elif event.step.startswith('Follow-up') and event.deal_id:
+        # follow-up que falhou ficou sem data: volta pra agora e o dispatch decide (respondeu, fechou, horário)
+        if not DealOpening.objects.filter(pipedrive_account=pd, deal_id=event.deal_id).update(followup_at=started):
+            raise ValidationError('esse negócio não tem mais abertura registrada')
+        dispatch_deal_openings()
+        result = 'follow-up processado'
+    elif event.deal_id:
+        deal = pipedrive.get_deal(pd.api_key, event.deal_id)
+        ingest_deal_event(pd, 'create', deal, None, fix={'phone': phone, 'fields': fields or {}})
+        opening = DealOpening.objects.filter(pipedrive_account=pd, deal_id=event.deal_id).first()
+        if opening and opening.sent_at and opening.sent_at >= started:
+            result = 'abertura enviada'
+        elif opening and opening.sent_at:
+            result = 'a abertura desse negócio já tinha saído antes'
+        elif opening and opening.send_at:
+            result = 'abertura agendada'
+        else:
+            result = 'processado, sem abertura (fora das etapas, sem template ou já aberto antes)'
+    else:
+        raise ValidationError('esse evento não dá para reprocessar')
+    event.reprocessed_at = started
+    event.save(update_fields=['reprocessed_at'])
+    if pd.events.filter(created_at__gte=started).exists():
+        return 'falhou de novo, veja o motivo no topo da lista'
+    return result
+
+
+def ingest_deal_event(
+    pd: PipedriveAccount, action: str, data: dict, previous: dict | None, change_source: str = '',
+    fix: dict | None = None,
+) -> Contact | None:
+    """fix: reprocessamento pela auditoria, com correção opcional (phone no lugar do da pessoa, fields por cima
+    dos do Pipedrive). Reprocessar não dispara os fluxos de automação de novo."""
+    deal_id = data.get('id')
     if pd.lead_account is None:
+        audit(pd, 'Negócio recebido', 'nenhum número configurado para receber leads do Pipedrive', deal_id=deal_id, level=PipedriveEvent.SKIPPED)
         return None
 
     person_id = data.get('person_id')
     if not person_id:
         person_id = pipedrive.get_deal(pd.api_key, data['id']).get('person_id')
     if not person_id:
+        audit(pd, 'Negócio recebido', 'negócio sem pessoa vinculada no Pipedrive', deal_id=deal_id, level=PipedriveEvent.SKIPPED)
         return None
 
     linked = Contact.objects.filter(account=pd.lead_account, pipedrive_person_id=person_id).first()
@@ -73,9 +136,12 @@ def ingest_deal_event(pd: PipedriveAccount, action: str, data: dict, previous: d
         contact = linked
     else:
         person = pipedrive.get_person(pd.api_key, person_id)
+        raw_phone = (fix or {}).get('phone') or _first_phone(person)
         try:
-            wa_id = normalize_number(_first_phone(person))
+            wa_id = normalize_number(raw_phone)
         except ValidationError:
+            reason = f'telefone inválido: "{raw_phone}"' if raw_phone else 'pessoa sem telefone no Pipedrive'
+            audit(pd, 'Negócio recebido', f'{person.get("name") or "Sem nome"}: {reason}', deal_id=deal_id)
             return None
         contact = find_contact(pd.lead_account, wa_id)
         if contact:
@@ -86,10 +152,13 @@ def ingest_deal_event(pd: PipedriveAccount, action: str, data: dict, previous: d
 
     if not (change_source == 'api' and pipedrive.is_own_change(data['id'])):
         _sync_fields(pd, contact, data, person_id)
+        if fix and fix.get('fields'):
+            _merge_import_fields(contact, fix['fields'], _field_keys(pd.company))
         _auto_open(pd, contact, action, data, previous)
-        from apps.automations import services as flow_services
+        if fix is None:
+            from apps.automations import services as flow_services
 
-        flow_services.dispatch_pipedrive_event(contact, action, data, previous)
+            flow_services.dispatch_pipedrive_event(contact, action, data, previous)
     return contact
 
 
@@ -119,7 +188,7 @@ def _sync_fields(pd: PipedriveAccount, contact: Contact, deal: dict, person_id: 
         if any(m['source'] == 'person' for m in pd.field_map):
             custom['person'] = pipedrive.get_person(pd.api_key, person_id).get('custom_fields') or {}
     except DomainError as e:
-        logger.warning('campos do negócio %s não sincronizados: %s', deal.get('id'), e)
+        audit(pd, 'Campos', f'campos do Pipedrive não copiados: {e}', deal_id=deal.get('id'), contact=contact)
         return
     values = {m['contact_field']: _field_value(custom[m['source']].get(m['key']), m['options']) for m in pd.field_map}
     _merge_import_fields(contact, values, _field_keys(pd.company))
@@ -174,7 +243,9 @@ def _auto_open(pd: PipedriveAccount, contact: Contact, action: str, deal: dict, 
     if action == 'change' and 'stage_id' not in (previous or {}):
         return  # mudou outra coisa no negócio, não a etapa
     if pd.auto_only_in_hours and next_ai_opening(pd.lead_account.agent, timezone.now()) is not None:
-        return  # fora do horário da IA: fica de fora, não espera abrir
+        # fora do horário da IA: fica de fora, não espera abrir
+        audit(pd, 'Abertura', 'fora do horário da IA ("só no horário" ligado)', deal_id=deal['id'], contact=contact, level=PipedriveEvent.SKIPPED)
+        return
     delay = pd.auto_delay_seconds
     try:
         with transaction.atomic():
@@ -193,16 +264,18 @@ def _auto_open(pd: PipedriveAccount, contact: Contact, action: str, deal: dict, 
     transaction.on_commit(lambda: tasks.dispatch_deal_openings.apply_async(countdown=delay + 1))
 
 
-def _send_template(pd: PipedriveAccount, contact: Contact, template: dict, deal_id: int) -> bool:
+def _send_template(pd: PipedriveAccount, contact: Contact, template: dict, deal_id: int, step: str = 'Abertura') -> bool:
     if not plans.is_active(pd.company):
-        return False  # plano vencido: abertura automática e follow-up param
+        # plano vencido: abertura automática e follow-up param
+        audit(pd, step, 'plano vencido, envio automático parado', deal_id=deal_id, contact=contact, level=PipedriveEvent.SKIPPED)
+        return False
     try:
         send_template_message(
             pd.company, contact.pk, template['template_name'], template.get('language', ''),
             template.get('body_params', []), template.get('header_media_id', ''),
         )
     except (DomainError, httpx.HTTPError) as e:
-        logger.warning('template %s do negócio %s não enviado: %s', template['template_name'], deal_id, e)
+        audit(pd, step, f'template {template["template_name"]} não enviado: {e}', deal_id=deal_id, contact=contact)
         return False
     return True
 
@@ -217,6 +290,9 @@ def _send_opening(pd: PipedriveAccount, opening: DealOpening) -> None:
     opening.sent_at = timezone.now()
     opening.followup_at = _next_followup_at(pd, 0, opening.sent_at)
     opening.save(update_fields=['sent_at', 'followup_at'])
+    if opening.contact.ai_paused:
+        # contato antigo, pausado por atendimento anterior: negócio novo é atendimento novo, a IA assume
+        resume_ai(opening.contact)
 
 
 def _next_followup_at(pd: PipedriveAccount, step: int, after):
@@ -242,14 +318,17 @@ def dispatch_deal_openings() -> None:
     Lead que já conversou, atendente no controle ou negócio fechado/fora da etapa: descarta.
     Fora do horário da IA (com "só no horário"): adia pra quando abrir."""
     now = timezone.now()
+    PipedriveEvent.objects.filter(created_at__lt=now - AUDIT_KEEP).delete()
     related = ('pipedrive_account__company', 'pipedrive_account__lead_account__agent', 'contact__account')
     for opening in DealOpening.objects.filter(send_at__lte=now).select_related(*related):
         # update condicional: dois beats não mandam a mesma abertura duas vezes
         if not DealOpening.objects.filter(pk=opening.pk, send_at=opening.send_at).update(send_at=None):
             continue
         pd, contact = opening.pipedrive_account, opening.contact
-        if contact.ai_paused or contact.messages.filter(created_at__gte=opening.created_at).exists():
-            continue  # a conversa começou durante a espera: não abre por cima
+        if contact.messages.filter(created_at__gte=opening.created_at).exists():
+            # a conversa começou durante a espera: não abre por cima. Pausa antiga não conta: negócio novo reativa a IA
+            audit(pd, 'Abertura', 'conversa começou durante a espera', deal_id=opening.deal_id, contact=contact, level=PipedriveEvent.SKIPPED)
+            continue
         if later := _outside_hours(pd, now):
             DealOpening.objects.filter(pk=opening.pk).update(send_at=later)
             continue
@@ -258,6 +337,8 @@ def dispatch_deal_openings() -> None:
             DealOpening.objects.filter(pk=opening.pk).update(send_at=now + timedelta(minutes=1))
         elif is_open:
             _send_opening(pd, opening)
+        else:
+            audit(pd, 'Abertura', 'negócio fechado ou fora das etapas na hora de enviar', deal_id=opening.deal_id, contact=contact, level=PipedriveEvent.SKIPPED)
 
     for opening in DealOpening.objects.filter(followup_at__lte=now).select_related(*related):
         if not DealOpening.objects.filter(pk=opening.pk, followup_at=opening.followup_at).update(followup_at=None):
@@ -274,7 +355,7 @@ def dispatch_deal_openings() -> None:
         is_open = _deal_open(pd, opening.deal_id)
         if is_open is None:
             DealOpening.objects.filter(pk=opening.pk).update(followup_at=now + timedelta(minutes=1))
-        elif is_open and _send_template(pd, contact, template, opening.deal_id):
+        elif is_open and _send_template(pd, contact, template, opening.deal_id, f'Follow-up {opening.followups_sent + 1}'):
             step = opening.followups_sent + 1
             DealOpening.objects.filter(pk=opening.pk).update(followups_sent=step, followup_at=_next_followup_at(pd, step, now))
 
@@ -435,8 +516,9 @@ def note_ai_conversation(contact_id: int):
         pipedrive.create_note(
             pd.api_key, _conversation_note(contact, messages), person_id=person_id, deal_id=deals[0]['id'] if deals else None, pin=True,
         )
-    except Exception:
+    except Exception as e:
         Contact.objects.filter(pk=contact.pk).update(crm_noted_at=noted_at)  # a nova tentativa pega a mesma conversa
+        audit(pd, 'Nota da IA', f'nota da conversa não criada: {e}', contact=contact)
         raise
     return None
 

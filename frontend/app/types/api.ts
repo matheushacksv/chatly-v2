@@ -330,6 +330,18 @@ export interface PipedriveField { source: 'deal' | 'person', key: string, name: 
 
 export interface PipedriveFieldMapItem extends PipedriveField { contact_field: string }
 
+export interface PipedriveEvent {
+  id: number
+  level: 'error' | 'skipped'
+  step: string
+  message: string
+  deal_id: number | null
+  contact_id: number | null
+  contact_name: string
+  reprocessed_at: string | null
+  created_at: string
+}
+
 export interface PipedrivePipeline {
   id: number
   name: string

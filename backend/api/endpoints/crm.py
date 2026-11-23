@@ -22,10 +22,13 @@ from apps.crm.schemas import (
     PipedriveAccountOutDTO,
     PipedriveConnectDTO,
     PipedriveDefaultsDTO,
+    PipedriveEventOutDTO,
+    ReprocessDTO,
+    ReprocessOutDTO,
     PipelineOutDTO,
     StageBriefDTO,
 )
-from core.exceptions import PipedriveError
+from core.exceptions import DomainError
 
 router = Router(tags=['Pipedrive'])
 
@@ -74,6 +77,18 @@ def list_pipedrive_fields_endpoint(request, company_id: int):
 def update_pipedrive_field_map_endpoint(request, company_id: int, payload: list[FieldMapItemDTO]):
     company = companies_services.get_owned_company(request.auth, company_id)
     return services.update_field_map(company, [i.dict() for i in payload])
+
+
+@router.get('/{company_id}/pipedrive/events', response=list[PipedriveEventOutDTO])
+def list_pipedrive_events_endpoint(request, company_id: int):
+    company = companies_services.get_owned_company(request.auth, company_id)
+    return services.list_events(company)
+
+
+@router.post('/{company_id}/pipedrive/events/{event_id}/reprocess', response=ReprocessOutDTO)
+def reprocess_pipedrive_event_endpoint(request, company_id: int, event_id: int, payload: ReprocessDTO):
+    company = companies_services.get_owned_company(request.auth, company_id)
+    return {'result': services.reprocess_event(company, event_id, payload.phone.strip(), payload.fields)}
 
 
 @router.delete('/{company_id}/pipedrive', response={204: None})
@@ -194,6 +209,9 @@ def pipedrive_webhook_endpoint(request, token: str):
     if entity == 'deal' and action in ('create', 'change') and isinstance(data, dict):
         try:
             services.ingest_deal_event(account, action, data, payload.get('previous'), meta.get('change_source', ''))
-        except PipedriveError:
-            pass
+        except DomainError as e:
+            services.audit(account, 'Negócio recebido', f'erro ao buscar no Pipedrive: {e}', deal_id=data.get('id'))
+        except Exception as e:
+            services.audit(account, 'Negócio recebido', f'erro interno: {e}', deal_id=data.get('id'))
+            raise  # 500: o Pipedrive reenvia
     return HttpResponse(status=200)

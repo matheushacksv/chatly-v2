@@ -46,3 +46,21 @@ class DealOpening(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['pipedrive_account', 'deal_id'], name='unique_opening_per_deal')]
+
+
+class PipedriveEvent(models.Model):
+    """Auditoria da integração: o que falhou ou ficou de fora, e por quê (erro HTTP, campo faltando, fora do horário)."""
+
+    ERROR, SKIPPED = 'error', 'skipped'
+
+    pipedrive_account = models.ForeignKey(PipedriveAccount, on_delete=models.CASCADE, related_name='events')
+    level = models.CharField(max_length=10, choices=[(ERROR, 'Erro'), (SKIPPED, 'Ignorado')], default=ERROR)
+    step = models.CharField(max_length=40)  # Negócio recebido, Campos, Abertura, Follow-up 2, Nota da IA
+    message = models.TextField()
+    deal_id = models.IntegerField(null=True, blank=True)
+    contact = models.ForeignKey('chats.Contact', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    reprocessed_at = models.DateTimeField(null=True, blank=True)  # alguém mandou rodar de novo
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at', '-pk']

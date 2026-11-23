@@ -10,7 +10,7 @@ from apps.automations.models import Flow, FlowRun
 from apps.chats.models import Contact, WhatsAppAccount
 from apps.companies.models import Company, Membership
 from apps.crm import pipedrive, services
-from apps.crm.models import PipedriveAccount
+from apps.crm.models import PipedriveAccount, PipedriveEvent
 from apps.testing import auth_header
 from core.exceptions import NotFound, PipedriveError, ValidationError
 
@@ -1007,3 +1007,98 @@ class NoteAiConversationTests(BaseCrmTestCase):
         content = mock_note.call_args.args[1]
         self.assertIn('<b>Conversa com a IA fora do horário comercial</b>', content)
         self.assertIn('Cliente A: quanto custa?<br>', content)
+
+
+@patch('apps.crm.services.send_template_message')
+class PipedriveAuditTests(BaseCrmTestCase):
+    """Auditoria: o que falhou ou ficou de fora aparece com o motivo, e dá pra reprocessar com correção."""
+
+    TEMPLATE = {'template_name': 'boas_vindas', 'language': 'pt_BR', 'body_params': ['{{cpf}}'], 'header_media_id': ''}
+
+    def setUp(self):
+        super().setUp()
+        PipedriveAccount.objects.filter(pk=self.pd.pk).update(
+            lead_account=self.account, auto_stage_ids=[7], auto_template=self.TEMPLATE, auto_only_in_hours=False,
+        )
+        self.url = f'/api/companies/pipedrive/webhook/{self.pd.webhook_token}'
+
+    def _post(self, deal_id=90, person_id=700):
+        body = {'meta': {'action': 'create', 'entity': 'deal'}, 'data': {'id': deal_id, 'person_id': person_id, 'stage_id': 7, 'status': 'open'}}
+        return self.client.post(self.url, body, content_type='application/json')
+
+    def _events(self):
+        response = self.client.get(f'{self.base}/pipedrive/events', headers=self.auth)
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def _reprocess(self, event_id, **body):
+        return self.client.post(f'{self.base}/pipedrive/events/{event_id}/reprocess', body, content_type='application/json', headers=self.auth)
+
+    @patch('apps.crm.pipedrive.get_deal', return_value={'id': 90, 'person_id': 700, 'stage_id': 7, 'status': 'open'})
+    @patch('apps.crm.pipedrive.get_person', return_value={'id': 700, 'name': 'Lead Ruim', 'phones': [{'value': '123', 'primary': True}]})
+    def test_invalid_phone_logged_and_reprocessed_with_fixed_phone(self, mock_person, mock_deal, mock_send):
+        self._post()
+        [event] = self._events()
+        self.assertEqual((event['level'], event['step'], event['deal_id']), ('error', 'Negócio recebido', 90))
+        self.assertIn('telefone inválido: "123"', event['message'])
+        mock_send.assert_not_called()
+
+        response = self._reprocess(event['id'], phone='11 98888-7777', fields={'cpf': '123.456'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['result'], 'abertura enviada')
+        contact = Contact.objects.get(account=self.account, wa_id='5511988887777')
+        self.assertEqual(contact.pipedrive_person_id, 700)
+        mock_send.assert_called_once_with(self.company, contact.pk, 'boas_vindas', 'pt_BR', ['{{cpf}}'], '')
+        self.assertIsNotNone(self._events()[0]['reprocessed_at'])
+
+    @patch('apps.crm.pipedrive.get_deal', return_value={'id': 90, 'person_id': 600, 'stage_id': 7, 'status': 'open'})
+    def test_failed_template_logged_with_reason_and_fails_again_on_reprocess(self, mock_deal, mock_send):
+        self.contact.pipedrive_person_id = 600
+        self.contact.save(update_fields=['pipedrive_person_id'])
+        mock_send.side_effect = ValidationError('Cliente A está sem valor para {{cpf}}')
+        self._post(person_id=600)
+        [event] = self._events()
+        self.assertEqual((event['step'], event['contact_name']), ('Abertura', 'Cliente A'))
+        self.assertIn('sem valor para {{cpf}}', event['message'])
+        response = self._reprocess(event['id'])
+        self.assertEqual(response.json()['result'], 'falhou de novo, veja o motivo no topo da lista')
+        self.assertEqual(len(self._events()), 2)
+
+    @patch('apps.crm.pipedrive.get_person', side_effect=PipedriveError('Pipedrive returned 500: Internal error'))
+    def test_http_error_from_webhook_is_logged(self, mock_person, mock_send):
+        self.assertEqual(self._post().status_code, 200)
+        [event] = self._events()
+        self.assertIn('Pipedrive returned 500: Internal error', event['message'])
+
+    def test_events_owner_only_and_scoped(self, mock_send):
+        services.audit(self.pd, 'Abertura', 'x')
+        self.assertEqual(self.client.get(f'{self.base}/pipedrive/events', headers=self.member_auth).status_code, 404)  # só o dono
+        other = f'/api/companies/{self.other_company.id}/pipedrive/events/1/reprocess'
+        self.assertEqual(self.client.post(other, {}, content_type='application/json', headers=self.outsider_auth).status_code, 404)
+
+    def test_old_events_pruned(self, mock_send):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        services.audit(self.pd, 'Abertura', 'velho')
+        PipedriveEvent.objects.update(created_at=timezone.now() - timedelta(days=31))
+        services.audit(self.pd, 'Abertura', 'novo')
+        services.dispatch_deal_openings()
+        self.assertEqual([e['message'] for e in self._events()], ['novo'])
+
+    @patch('apps.crm.pipedrive.get_deal', return_value={'status': 'open', 'stage_id': 7})
+    def test_new_deal_for_paused_existing_contact_starts_ai(self, mock_deal, mock_send):
+        # contato de atendimento anterior, pausado por handoff: negócio novo abre e a IA volta
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        Contact.objects.filter(pk=self.contact.pk).update(pipedrive_person_id=600, ai_paused=True)
+        PipedriveAccount.objects.filter(pk=self.pd.pk).update(auto_delay_seconds=30)
+        self._post(deal_id=96, person_id=600)
+        with patch('apps.crm.services.timezone.now', return_value=timezone.now() + timedelta(minutes=1)):
+            services.dispatch_deal_openings()
+        mock_send.assert_called_once()
+        self.contact.refresh_from_db()
+        self.assertFalse(self.contact.ai_paused)

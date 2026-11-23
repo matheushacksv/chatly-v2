@@ -20,7 +20,12 @@ def _req(api_key: str, method: str, url: str, *, params: dict | None = None, jso
             raise NotFound('not found on Pipedrive')
         if code == 429:
             raise PipedriveError('Pipedrive rate limit reached, try again soon')
-        raise PipedriveError(f'Pipedrive returned {code}')
+        try:
+            detail = exc.response.json().get('error')
+        except (ValueError, AttributeError):
+            detail = None
+        # vai pra auditoria: o motivo do Pipedrive ajuda mais que só o código
+        raise PipedriveError(f'Pipedrive returned {code}' + (f': {detail}' if isinstance(detail, str) and detail else ''))
     except httpx.RequestError:
         raise PipedriveError('could not reach Pipedrive')
     return response.json()
