@@ -210,9 +210,15 @@ def _send_opening(pd: PipedriveAccount, opening: DealOpening) -> None:
         opening.delete()  # sem envio não conta como aberto: a próxima mudança de etapa tenta de novo
         return
     opening.sent_at = timezone.now()
-    hours = pd.auto_followup.get('after_hours') if pd.auto_followup.get('template_name') else None
-    opening.followup_at = opening.sent_at + timedelta(hours=hours) if hours else None
+    opening.followup_at = _next_followup_at(pd, 0, opening.sent_at)
     opening.save(update_fields=['sent_at', 'followup_at'])
+
+
+def _next_followup_at(pd: PipedriveAccount, step: int, after):
+    """Quando sai o follow-up `step` (0 = primeiro), contando da mensagem anterior; None = acabou a sequência."""
+    if step >= len(pd.auto_followups):
+        return None
+    return after + timedelta(hours=pd.auto_followups[step]['after_hours'])
 
 
 def _deal_open(pd: PipedriveAccount, deal_id: int, stage_ids: list[int] | None = None) -> bool | None:
@@ -252,9 +258,9 @@ def dispatch_deal_openings() -> None:
         if not DealOpening.objects.filter(pk=opening.pk, followup_at=opening.followup_at).update(followup_at=None):
             continue
         pd, contact = opening.pipedrive_account, opening.contact
-        template = pd.auto_followup
-        if not template.get('template_name') or contact.ai_paused:
-            continue
+        if opening.followups_sent >= len(pd.auto_followups) or contact.ai_paused:
+            continue  # sequência encurtada na configuração, ou atendente no controle
+        template = pd.auto_followups[opening.followups_sent]
         if contact.messages.filter(direction='in', created_at__gt=opening.sent_at).exists():
             continue  # respondeu a abertura: sem follow-up
         if later := _outside_hours(pd, now):
@@ -263,8 +269,9 @@ def dispatch_deal_openings() -> None:
         is_open = _deal_open(pd, opening.deal_id)
         if is_open is None:
             DealOpening.objects.filter(pk=opening.pk).update(followup_at=now + timedelta(minutes=1))
-        elif is_open:
-            _send_template(pd, contact, template, opening.deal_id)
+        elif is_open and _send_template(pd, contact, template, opening.deal_id):
+            step = opening.followups_sent + 1
+            DealOpening.objects.filter(pk=opening.pk).update(followups_sent=step, followup_at=_next_followup_at(pd, step, now))
 
 
 def _outside_hours(pd: PipedriveAccount, now):
@@ -275,7 +282,7 @@ def _outside_hours(pd: PipedriveAccount, now):
 
 def update_auto_open(
     company, stage_ids: list[int], template: dict, only_in_hours: bool, rules: list[dict] = (),
-    delay_minutes: int = 0, followup: dict | None = None,
+    delay_minutes: int = 0, followups: list[dict] = (),
 ) -> PipedriveAccount:
     account = get_pipedrive_account(company)
     rules = [{**r, 'values': [v.strip() for v in r['values'] if v.strip()]} for r in rules]
@@ -288,9 +295,10 @@ def update_auto_open(
         for rule in rules:
             if not rule['field'] or not rule['values'] or not rule['template'].get('template_name'):
                 raise ValidationError('cada regra precisa de campo, valores e template')
-        if followup and followup.get('template_name') and not followup.get('after_hours'):
-            raise ValidationError('diga depois de quantas horas sai o follow-up')
-        for t in [template, *(r['template'] for r in rules), followup or {}]:
+        for i, f in enumerate(followups, 1):
+            if not f.get('template_name') or not f.get('after_hours'):
+                raise ValidationError(f'follow-up {i}: escolha o template e depois de quantas horas sai')
+        for t in [template, *(r['template'] for r in rules), *followups]:
             if t.get('template_name'):
                 get_template_send_info(account.lead_account, t['template_name'], t.get('language', ''))  # aprovado?
     account.auto_stage_ids = list(dict.fromkeys(stage_ids))
@@ -298,8 +306,8 @@ def update_auto_open(
     account.auto_rules = rules
     account.auto_only_in_hours = only_in_hours
     account.auto_delay_minutes = delay_minutes
-    account.auto_followup = followup if followup and followup.get('template_name') else {}
-    account.save(update_fields=['auto_stage_ids', 'auto_template', 'auto_rules', 'auto_only_in_hours', 'auto_delay_minutes', 'auto_followup'])
+    account.auto_followups = list(followups)
+    account.save(update_fields=['auto_stage_ids', 'auto_template', 'auto_rules', 'auto_only_in_hours', 'auto_delay_minutes', 'auto_followups'])
     return account
 
 

@@ -28,6 +28,9 @@ class AutoRuleDTO(Schema):
     template: AutoTemplateDTO
 
 
+MAX_FOLLOWUPS = 10
+
+
 class AutoFollowupDTO(AutoTemplateDTO):
     after_hours: int = Field(24, ge=1, le=720)
 
@@ -38,7 +41,7 @@ class AutoOpenDTO(Schema):
     rules: list[AutoRuleDTO] = []
     only_in_hours: bool = True
     delay_minutes: int = Field(0, ge=0, le=1440)
-    followup: AutoFollowupDTO | None = None
+    followups: list[AutoFollowupDTO] = Field([], max_length=MAX_FOLLOWUPS)
 
 
 class FieldMapItemDTO(Schema):
@@ -83,7 +86,7 @@ class PipedriveAccountOutDTO(ModelSchema):
 
     class Meta:
         model = PipedriveAccount
-        fields = ['id', 'default_pipeline_id', 'default_stage_id', 'auto_stage_ids', 'auto_template', 'auto_rules', 'auto_only_in_hours', 'auto_delay_minutes', 'auto_followup', 'field_map', 'created_at']
+        fields = ['id', 'default_pipeline_id', 'default_stage_id', 'auto_stage_ids', 'auto_template', 'auto_rules', 'auto_only_in_hours', 'auto_delay_minutes', 'auto_followups', 'field_map', 'created_at']
 
     @staticmethod
     def resolve_receiving_events(obj):

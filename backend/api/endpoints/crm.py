@@ -52,9 +52,9 @@ def update_pipedrive_defaults_endpoint(request, company_id: int, payload: Pipedr
 def update_pipedrive_auto_open_endpoint(request, company_id: int, payload: AutoOpenDTO):
     company = companies_services.get_owned_company(request.auth, company_id)
     rules = [r.dict() for r in payload.rules]
-    followup = payload.followup.dict() if payload.followup else None
+    followups = [f.dict() for f in payload.followups]
     return services.update_auto_open(
-        company, payload.stage_ids, payload.template.dict(), payload.only_in_hours, rules, payload.delay_minutes, followup
+        company, payload.stage_ids, payload.template.dict(), payload.only_in_hours, rules, payload.delay_minutes, followups
     )
 
 

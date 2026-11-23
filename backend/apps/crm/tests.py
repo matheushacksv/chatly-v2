@@ -757,7 +757,7 @@ class PipedriveAutoOpenTests(BaseCrmTestCase):
     def test_followup_only_without_reply(self, mock_deal, mock_send):
         from apps.chats.models import Message
 
-        PipedriveAccount.objects.filter(pk=self.pd.pk).update(auto_followup=self.FOLLOWUP)
+        PipedriveAccount.objects.filter(pk=self.pd.pk).update(auto_followups=[self.FOLLOWUP])
         self._post()                                      # abertura na hora
         self._later(hours=23)
         self.assertEqual(mock_send.call_count, 1)
@@ -778,7 +778,7 @@ class PipedriveAutoOpenTests(BaseCrmTestCase):
 
         from django.utils import timezone
 
-        PipedriveAccount.objects.filter(pk=self.pd.pk).update(auto_followup=self.FOLLOWUP)
+        PipedriveAccount.objects.filter(pk=self.pd.pk).update(auto_followups=[self.FOLLOWUP])
         self._post()
         opens = timezone.now() + timedelta(hours=30)
         with patch('apps.crm.services.next_ai_opening', return_value=opens):
@@ -790,19 +790,54 @@ class PipedriveAutoOpenTests(BaseCrmTestCase):
         self._later(hours=31)
         self.assertEqual(mock_send.call_count, 2)
 
+    @patch('apps.crm.pipedrive.get_deal', return_value={'status': 'open', 'stage_id': 7})
+    def test_followup_sequence_counts_from_previous_message(self, mock_deal, mock_send):
+        from apps.chats.models import Message
+
+        first = {**self.FOLLOWUP, 'after_hours': 1}
+        second = {**self.FOLLOWUP, 'template_name': 'ultima_chance', 'after_hours': 24}
+        PipedriveAccount.objects.filter(pk=self.pd.pk).update(auto_followups=[first, second])
+        self._post()
+        self._later(hours=2)
+        self.assertEqual(mock_send.call_count, 2)          # 1h sem resposta: follow-up 1
+        self._later(hours=20)
+        self.assertEqual(mock_send.call_count, 2)          # 24h contam do follow-up 1, não da abertura
+        self._later(hours=27)
+        self.assertEqual(mock_send.call_count, 3)
+        self.assertEqual(mock_send.call_args.args[2], 'ultima_chance')
+        self._later(hours=100)
+        self.assertEqual(mock_send.call_count, 3)          # acabou a sequência
+
+        self._post(deal_id=97)
+        self._later(hours=2)
+        self.assertEqual(mock_send.call_count, 5)          # abertura + follow-up 1 do 97
+        Message.objects.create(contact=self.contact, direction='in', content='agora vi')
+        self._later(hours=27)
+        self.assertEqual(mock_send.call_count, 5)          # respondeu: para a sequência
+
     @patch('apps.crm.services.get_template_send_info', return_value=('Oi {{1}}', 'NONE'))
-    def test_save_delay_and_followup(self, mock_info, mock_send):
+    def test_save_delay_and_followups(self, mock_info, mock_send):
         url = f'{self.base}/pipedrive/auto-open'
-        body = {'stage_ids': [3], 'template': self.TEMPLATE, 'delay_minutes': 15, 'followup': self.FOLLOWUP}
+        second = {**self.FOLLOWUP, 'template_name': 'ultima_chance', 'after_hours': 48}
+        body = {'stage_ids': [3], 'template': self.TEMPLATE, 'delay_minutes': 15, 'followups': [self.FOLLOWUP, second]}
         response = self.client.put(url, body, content_type='application/json', headers=self.auth)
         self.assertEqual(response.status_code, 200, response.json())
         self.assertEqual(response.json()['auto_delay_minutes'], 15)
-        self.assertEqual(response.json()['auto_followup']['template_name'], 'lembrete')
-        self.assertEqual(mock_info.call_count, 2)  # abertura e follow-up conferidos
+        self.assertEqual([f['template_name'] for f in response.json()['auto_followups']], ['lembrete', 'ultima_chance'])
+        self.assertEqual(mock_info.call_count, 3)  # abertura e os dois follow-ups conferidos
 
-        body['followup'] = {'template_name': ''}
+        body['followups'] = [self.FOLLOWUP, {'template_name': '', 'after_hours': 24}]
         response = self.client.put(url, body, content_type='application/json', headers=self.auth)
-        self.assertEqual(response.json()['auto_followup'], {})  # sem template: sem follow-up
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('follow-up 2', response.json()['detail'])
+
+        body['followups'] = [self.FOLLOWUP] * 11
+        response = self.client.put(url, body, content_type='application/json', headers=self.auth)
+        self.assertEqual(response.status_code, 422)  # no máximo 10
+
+        body['followups'] = []
+        response = self.client.put(url, body, content_type='application/json', headers=self.auth)
+        self.assertEqual(response.json()['auto_followups'], [])  # sem follow-up
 
     @patch('apps.crm.services.get_template_send_info', return_value=('Oi {{1}}', 'NONE'))
     def test_save_config(self, mock_info, mock_send):

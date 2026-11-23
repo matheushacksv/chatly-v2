@@ -452,8 +452,8 @@ const autoOnlyInHours = ref(true)
 const autoTemplate = ref<AutoTemplate>({})
 const autoRules = ref<AutoRule[]>([])
 const autoDelay = ref(0)
-const autoFollowupOn = ref(false)
-const autoFollowup = ref<AutoFollowup>({ after_hours: 24 })
+const MAX_FOLLOWUPS = 10
+const autoFollowups = ref<AutoFollowup[]>([])
 const savingAuto = ref(false)
 const allStageItems = computed(() => pipelines.value.flatMap(p => p.stages.map(s => ({ label: `${p.name} > ${s.name}`, value: s.id }))))
 watch(pipedrive, (config) => {
@@ -462,13 +462,12 @@ watch(pipedrive, (config) => {
   autoTemplate.value = { ...(config?.auto_template ?? {}) }
   autoRules.value = structuredClone(toRaw(config?.auto_rules ?? []))
   autoDelay.value = config?.auto_delay_minutes ?? 0
-  autoFollowupOn.value = Boolean(config?.auto_followup?.template_name)
-  autoFollowup.value = { after_hours: 24, ...(config?.auto_followup ?? {}) }
+  autoFollowups.value = structuredClone(toRaw(config?.auto_followups ?? []))
   fieldMap.value = (config?.field_map ?? []).map(m => ({ ref: `${m.source}:${m.key}`, contact_field: m.contact_field }))
 })
 const autoReady = computed(() => !autoStageIds.value.length || (
   (Boolean(autoTemplate.value.template_name) || autoRules.value.length > 0)
-  && (!autoFollowupOn.value || (Boolean(autoFollowup.value.template_name) && autoFollowup.value.after_hours >= 1))
+  && autoFollowups.value.every(f => Boolean(f.template_name) && f.after_hours >= 1)
 ))
 
 async function saveAutoOpen() {
@@ -481,7 +480,7 @@ async function saveAutoOpen() {
         rules: autoRules.value,
         only_in_hours: autoOnlyInHours.value,
         delay_minutes: autoDelay.value || 0,
-        followup: autoFollowupOn.value ? autoFollowup.value : null
+        followups: autoFollowups.value
       }
     })
     toast.add({ title: autoStageIds.value.length ? 'IA vai atender os negócios novos' : 'Atendimento automático desligado', color: 'success' })
@@ -757,16 +756,33 @@ async function disconnectPipedrive() {
                   <p class="pt-2 text-xs font-semibold uppercase tracking-wide text-muted">
                     Se não responder
                   </p>
-                  <div class="flex items-center gap-2">
-                    <USwitch v-model="autoFollowupOn" label="Mandar follow-up" />
-                    <AppTip text="Um segundo template, só para quem não respondeu a abertura. Respondeu, não recebe. Negócio fechado ou atendente no controle também não" />
+                  <div class="space-y-2">
+                    <div v-for="(followup, i) in autoFollowups" :key="i" class="rounded-md ring-1 ring-default p-2.5 space-y-2">
+                      <div class="flex items-center gap-2 text-sm">
+                        <span class="shrink-0 font-medium">Follow-up {{ i + 1 }}</span>
+                        <UInput v-model.number="followup.after_hours" type="number" min="1" max="720" class="w-20 shrink-0" :aria-label="`Horas sem resposta antes do follow-up ${i + 1}`" />
+                        <span class="flex-1 min-w-0 text-muted">
+                          horas sem resposta depois {{ i ? `do follow-up ${i}` : 'da abertura' }}
+                        </span>
+                        <UButton icon="i-lucide-x" variant="ghost" color="neutral" size="xs" :aria-label="`Remover follow-up ${i + 1}`" @click="autoFollowups.splice(i, 1)" />
+                      </div>
+                      <div class="flex items-center gap-2 text-sm">
+                        <UIcon name="i-lucide-corner-down-right" class="size-4 shrink-0 text-muted" />
+                        <AutoTemplateChoice v-model="autoFollowups[i]!" :company-id="companyId!" :account-id="pipedrive.lead_account_id" class="flex-1" />
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-1">
+                      <UButton
+                        v-if="autoFollowups.length < MAX_FOLLOWUPS"
+                        :label="autoFollowups.length ? 'Mais um follow-up' : 'Mandar follow-up'"
+                        icon="i-lucide-plus"
+                        variant="ghost"
+                        size="sm"
+                        @click="autoFollowups.push({ after_hours: 24 })"
+                      />
+                      <AppTip :text="`Até ${MAX_FOLLOWUPS} templates, em sequência, só para quem não respondeu. Cada prazo conta da mensagem anterior. Respondeu, a sequência para. Negócio fechado ou atendente no controle também`" />
+                    </div>
                   </div>
-                  <template v-if="autoFollowupOn">
-                    <AppField label="Depois de (horas sem resposta)">
-                      <UInput v-model.number="autoFollowup.after_hours" type="number" min="1" max="720" class="w-32" />
-                    </AppField>
-                    <AutoTemplateChoice v-model="autoFollowup" :company-id="companyId!" :account-id="pipedrive.lead_account_id" />
-                  </template>
                 </template>
                 <UAlert
                   v-else-if="autoStageIds.length"

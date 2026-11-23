@@ -27,8 +27,8 @@ class PipedriveAccount(models.Model):
     # campo personalizado do Pipedrive (negócio ou pessoa) copiado pro campo do contato a cada evento de negócio
     field_map = models.JSONField(default=list, blank=True)  # [{source: deal|person, key, name, options: {id: label}, contact_field}]
     auto_delay_minutes = models.PositiveIntegerField(default=0)  # espera antes da abertura; 0 = na hora
-    # template pra quem não respondeu a abertura até after_hours depois; sem template_name = sem follow-up
-    auto_followup = models.JSONField(default=dict, blank=True)  # {template_name, language, body_params, header_media_id, after_hours}
+    # sequência pra quem não respondeu a abertura: cada um sai after_hours depois da mensagem anterior
+    auto_followups = models.JSONField(default=list, blank=True)  # [{template_name, language, body_params, header_media_id, after_hours}]
     created_at = models.DateTimeField(auto_now_add=True)
 
 
@@ -41,6 +41,7 @@ class DealOpening(models.Model):
     send_at = models.DateTimeField(null=True, blank=True)  # abertura esperando o atraso; null = enviada ou descartada
     sent_at = models.DateTimeField(null=True, blank=True)
     followup_at = models.DateTimeField(null=True, blank=True)  # follow-up pendente, se o lead não responder até lá
+    followups_sent = models.PositiveSmallIntegerField(default=0)  # quantos da sequência já saíram
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
