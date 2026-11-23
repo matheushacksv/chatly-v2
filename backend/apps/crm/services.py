@@ -175,17 +175,22 @@ def _auto_open(pd: PipedriveAccount, contact: Contact, action: str, deal: dict, 
         return  # mudou outra coisa no negócio, não a etapa
     if pd.auto_only_in_hours and next_ai_opening(pd.lead_account.agent, timezone.now()) is not None:
         return  # fora do horário da IA: fica de fora, não espera abrir
-    delay = pd.auto_delay_minutes
+    delay = pd.auto_delay_seconds
     try:
         with transaction.atomic():
             opening = DealOpening.objects.create(
                 pipedrive_account=pd, deal_id=deal['id'], contact=contact,
-                send_at=timezone.now() + timedelta(minutes=delay) if delay else None,
+                send_at=timezone.now() + timedelta(seconds=delay) if delay else None,
             )
     except IntegrityError:
         return
     if not delay:
-        _send_opening(pd, opening)  # com atraso quem manda é o dispatch_deal_openings
+        _send_opening(pd, opening)
+        return
+    from apps.crm import tasks  # tasks importa services
+
+    # com atraso quem manda é o dispatch_deal_openings: agendado pro segundo certo, o beat de minuto é a rede
+    transaction.on_commit(lambda: tasks.dispatch_deal_openings.apply_async(countdown=delay + 1))
 
 
 def _send_template(pd: PipedriveAccount, contact: Contact, template: dict, deal_id: int) -> bool:
@@ -282,7 +287,7 @@ def _outside_hours(pd: PipedriveAccount, now):
 
 def update_auto_open(
     company, stage_ids: list[int], template: dict, only_in_hours: bool, rules: list[dict] = (),
-    delay_minutes: int = 0, followups: list[dict] = (),
+    delay_seconds: int = 0, followups: list[dict] = (),
 ) -> PipedriveAccount:
     account = get_pipedrive_account(company)
     rules = [{**r, 'values': [v.strip() for v in r['values'] if v.strip()]} for r in rules]
@@ -305,9 +310,9 @@ def update_auto_open(
     account.auto_template = template
     account.auto_rules = rules
     account.auto_only_in_hours = only_in_hours
-    account.auto_delay_minutes = delay_minutes
+    account.auto_delay_seconds = delay_seconds
     account.auto_followups = list(followups)
-    account.save(update_fields=['auto_stage_ids', 'auto_template', 'auto_rules', 'auto_only_in_hours', 'auto_delay_minutes', 'auto_followups'])
+    account.save(update_fields=['auto_stage_ids', 'auto_template', 'auto_rules', 'auto_only_in_hours', 'auto_delay_seconds', 'auto_followups'])
     return account
 
 

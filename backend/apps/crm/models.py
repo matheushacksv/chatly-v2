@@ -26,7 +26,7 @@ class PipedriveAccount(models.Model):
     auto_rules = models.JSONField(default=list, blank=True)  # [{field, values: [...], template: {...}}]
     # campo personalizado do Pipedrive (negócio ou pessoa) copiado pro campo do contato a cada evento de negócio
     field_map = models.JSONField(default=list, blank=True)  # [{source: deal|person, key, name, options: {id: label}, contact_field}]
-    auto_delay_minutes = models.PositiveIntegerField(default=0)  # espera antes da abertura; 0 = na hora
+    auto_delay_seconds = models.PositiveIntegerField(default=0)  # espera antes da abertura; 0 = na hora
     # sequência pra quem não respondeu a abertura: cada um sai after_hours depois da mensagem anterior
     auto_followups = models.JSONField(default=list, blank=True)  # [{template_name, language, body_params, header_media_id, after_hours}]
     created_at = models.DateTimeField(auto_now_add=True)

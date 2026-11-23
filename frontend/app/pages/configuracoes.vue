@@ -461,7 +461,7 @@ watch(pipedrive, (config) => {
   autoOnlyInHours.value = config?.auto_only_in_hours ?? true
   autoTemplate.value = { ...(config?.auto_template ?? {}) }
   autoRules.value = structuredClone(toRaw(config?.auto_rules ?? []))
-  autoDelay.value = config?.auto_delay_minutes ?? 0
+  autoDelay.value = config?.auto_delay_seconds ?? 0
   autoFollowups.value = structuredClone(toRaw(config?.auto_followups ?? []))
   fieldMap.value = (config?.field_map ?? []).map(m => ({ ref: `${m.source}:${m.key}`, contact_field: m.contact_field }))
 })
@@ -479,7 +479,7 @@ async function saveAutoOpen() {
         template: autoTemplate.value,
         rules: autoRules.value,
         only_in_hours: autoOnlyInHours.value,
-        delay_minutes: autoDelay.value || 0,
+        delay_seconds: autoDelay.value || 0,
         followups: autoFollowups.value
       }
     })
@@ -709,8 +709,8 @@ async function disconnectPipedrive() {
                   />
                 </UFormField>
                 <template v-if="autoStageIds.length && pipedrive.lead_account_id">
-                  <AppField label="Esperar antes de enviar (minutos)" tip="0 manda na hora. Se o lead escrever, o negócio for fechado ou sair da etapa durante a espera, a abertura não sai">
-                    <UInput v-model.number="autoDelay" type="number" min="0" max="1440" class="w-32" />
+                  <AppField label="Esperar antes de enviar (segundos)" tip="60 = 1 minuto, 300 = 5 minutos. 0 manda na hora. Se o lead escrever, o negócio for fechado ou sair da etapa durante a espera, a abertura não sai">
+                    <UInput v-model.number="autoDelay" type="number" min="0" max="86400" class="w-32" />
                   </AppField>
                   <div class="flex items-center gap-2">
                     <USwitch v-model="autoOnlyInHours" label="Só no horário da IA" />

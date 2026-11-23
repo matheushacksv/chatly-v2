@@ -314,7 +314,7 @@ export interface PipedriveConfig {
   auto_template: AutoTemplate
   auto_rules: AutoRule[]
   auto_only_in_hours: boolean
-  auto_delay_minutes: number
+  auto_delay_seconds: number
   auto_followups: AutoFollowup[]
   field_map: PipedriveFieldMapItem[]
   created_at: string

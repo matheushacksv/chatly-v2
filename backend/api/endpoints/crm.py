@@ -54,7 +54,7 @@ def update_pipedrive_auto_open_endpoint(request, company_id: int, payload: AutoO
     rules = [r.dict() for r in payload.rules]
     followups = [f.dict() for f in payload.followups]
     return services.update_auto_open(
-        company, payload.stage_ids, payload.template.dict(), payload.only_in_hours, rules, payload.delay_minutes, followups
+        company, payload.stage_ids, payload.template.dict(), payload.only_in_hours, rules, payload.delay_seconds, followups
     )
 
 

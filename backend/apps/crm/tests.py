@@ -727,8 +727,10 @@ class PipedriveAutoOpenTests(BaseCrmTestCase):
 
     @patch('apps.crm.pipedrive.get_deal', return_value={'status': 'open', 'stage_id': 7})
     def test_delay_waits_then_sends(self, mock_deal, mock_send):
-        PipedriveAccount.objects.filter(pk=self.pd.pk).update(auto_delay_minutes=10)
-        self._post()
+        PipedriveAccount.objects.filter(pk=self.pd.pk).update(auto_delay_seconds=600)
+        with patch('apps.crm.tasks.dispatch_deal_openings.apply_async') as mock_dispatch, self.captureOnCommitCallbacks(execute=True):
+            self._post()
+        mock_dispatch.assert_called_once_with(countdown=601)  # agendado pro segundo certo, sem esperar o beat
         mock_send.assert_not_called()  # ainda na espera
         self._later(minutes=5)
         mock_send.assert_not_called()
@@ -741,7 +743,7 @@ class PipedriveAutoOpenTests(BaseCrmTestCase):
     def test_delay_skips_when_conversation_started_or_deal_left(self, mock_deal, mock_send):
         from apps.chats.models import Message
 
-        PipedriveAccount.objects.filter(pk=self.pd.pk).update(auto_delay_minutes=10)
+        PipedriveAccount.objects.filter(pk=self.pd.pk).update(auto_delay_seconds=600)
         self._post()
         Message.objects.create(contact=self.contact, direction='in', content='oi, vi o anúncio')
         self._later(minutes=11)
@@ -819,10 +821,10 @@ class PipedriveAutoOpenTests(BaseCrmTestCase):
     def test_save_delay_and_followups(self, mock_info, mock_send):
         url = f'{self.base}/pipedrive/auto-open'
         second = {**self.FOLLOWUP, 'template_name': 'ultima_chance', 'after_hours': 48}
-        body = {'stage_ids': [3], 'template': self.TEMPLATE, 'delay_minutes': 15, 'followups': [self.FOLLOWUP, second]}
+        body = {'stage_ids': [3], 'template': self.TEMPLATE, 'delay_seconds': 30, 'followups': [self.FOLLOWUP, second]}
         response = self.client.put(url, body, content_type='application/json', headers=self.auth)
         self.assertEqual(response.status_code, 200, response.json())
-        self.assertEqual(response.json()['auto_delay_minutes'], 15)
+        self.assertEqual(response.json()['auto_delay_seconds'], 30)
         self.assertEqual([f['template_name'] for f in response.json()['auto_followups']], ['lembrete', 'ultima_chance'])
         self.assertEqual(mock_info.call_count, 3)  # abertura e os dois follow-ups conferidos
 
