@@ -147,7 +147,13 @@ def ingest_deal_event(
         if contact:
             link_person(contact, person_id)
         else:
-            contact = Contact.objects.create(account=pd.lead_account, wa_id=wa_id, name=person.get('name') or '', pipedrive_person_id=person_id)
+            try:
+                with transaction.atomic():
+                    contact = Contact.objects.create(account=pd.lead_account, wa_id=wa_id, name=person.get('name') or '', pipedrive_person_id=person_id)
+            except IntegrityError:
+                # Pipedrive manda criação e alteração do mesmo negócio juntas: o outro webhook criou o contato agora
+                contact = Contact.objects.get(account=pd.lead_account, wa_id=wa_id)
+                link_person(contact, person_id)
         events.publish(pd.company.pk, {'type': 'contact_synced', 'contact_id': contact.pk})
 
     if not (change_source == 'api' and pipedrive.is_own_change(data['id'])):

@@ -68,6 +68,17 @@ class PipedriveRequestTests(TestCase):
         with self.assertRaises(PipedriveError) as ctx:
             pipedrive.validate('key')
         self.assertIn('could not reach', ctx.exception.message)
+        self.assertEqual(mock_request.call_count, 2)  # tentou de novo antes de desistir
+
+    def test_timeout_retries_reads_once_but_not_writes(self, mock_request):
+        mock_request.side_effect = [httpx.ReadTimeout('lento'), _resp({'data': {'id': 1}})]
+        self.assertEqual(pipedrive.get_deal('key', 1), {'id': 1})
+        # escrita com timeout pode ter gravado: não repete, senão duplica a nota
+        mock_request.reset_mock(side_effect=True)
+        mock_request.side_effect = httpx.ReadTimeout('lento')
+        with self.assertRaises(PipedriveError):
+            pipedrive.create_note('key', 'oi', deal_id=1)
+        self.assertEqual(mock_request.call_count, 1)
 
     def test_paginate_follows_cursor(self, mock_request):
         mock_request.side_effect = [
@@ -1160,3 +1171,12 @@ class PipedriveAutoOpenFilterTests(BaseCrmTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()['auto_skip_origins'], ['ManuallyCreated', 'Import'])
         self.assertEqual(response.json()['auto_skip_label_ids'], [37])
+
+    @patch('apps.crm.pipedrive.get_person', return_value={'id': 710, 'name': 'Corrida', 'phones': [{'value': '5511955554444', 'primary': True}]})
+    def test_concurrent_webhook_created_contact_first(self, mock_person, mock_send):
+        # outro webhook do mesmo negócio criou o contato entre o find_contact e o create
+        Contact.objects.create(account=self.account, wa_id='5511955554444', name='Corrida')
+        with patch('apps.crm.services.find_contact', return_value=None):
+            self.assertEqual(self._post(deal_id=97, person_id=710, origin='API', label_ids=[]).status_code, 200)
+        self.assertEqual(Contact.objects.get(account=self.account, wa_id='5511955554444').pipedrive_person_id, 710)
+        self.assertFalse(PipedriveEvent.objects.filter(level='error').exists())

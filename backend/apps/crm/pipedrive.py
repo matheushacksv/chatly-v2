@@ -8,9 +8,20 @@ V2_URL = 'https://api.pipedrive.com/api/v2'
 WEBHOOK_VERSION = '2.0'
 
 
+def _send(api_key: str, method: str, url: str, params: dict | None, json: dict | None) -> httpx.Response:
+    """Pipedrive às vezes passa dos 10 s: tenta mais uma vez. Leitura sempre; escrita só se nem conectou,
+    porque timeout no meio pode já ter gravado (nota ou pessoa duplicada)."""
+    try:
+        return httpx.request(method, url, headers={'x-api-token': api_key}, params=params, json=json, timeout=10)
+    except httpx.RequestError as exc:
+        if method != 'GET' and not isinstance(exc, httpx.ConnectError):
+            raise
+        return httpx.request(method, url, headers={'x-api-token': api_key}, params=params, json=json, timeout=10)
+
+
 def _req(api_key: str, method: str, url: str, *, params: dict | None = None, json: dict | None = None) -> dict:
     try:
-        response = httpx.request(method, url, headers={'x-api-token': api_key}, params=params, json=json, timeout=10)
+        response = _send(api_key, method, url, params, json)
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
