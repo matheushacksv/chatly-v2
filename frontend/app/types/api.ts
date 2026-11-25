@@ -316,6 +316,8 @@ export interface PipedriveConfig {
   auto_only_in_hours: boolean
   auto_delay_seconds: number
   auto_followups: AutoFollowup[]
+  auto_skip_origins: string[]
+  auto_skip_label_ids: number[]
   field_map: PipedriveFieldMapItem[]
   created_at: string
 }

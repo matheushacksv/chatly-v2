@@ -232,6 +232,15 @@ def _pick_template(pd: PipedriveAccount, contact: Contact) -> dict:
     return pd.auto_template
 
 
+def _skip_reason(pd: PipedriveAccount, deal: dict) -> str:
+    """Por que o negócio não é atendido pelos filtros de origem/etiqueta; vazio = pode atender."""
+    if deal.get('origin') in pd.auto_skip_origins:
+        return f'origem do negócio excluída ({deal["origin"]})'
+    if set(deal.get('label_ids') or []) & set(pd.auto_skip_label_ids):
+        return 'etiqueta do negócio excluída'
+    return ''
+
+
 def _auto_open(pd: PipedriveAccount, contact: Contact, action: str, deal: dict, previous: dict | None) -> None:
     """Negócio entrou numa etapa configurada: manda o template de abertura e a IA assume as respostas.
     Mudança feita pelo próprio chatly nem chega aqui: a conversa já existe."""
@@ -242,6 +251,11 @@ def _auto_open(pd: PipedriveAccount, contact: Contact, action: str, deal: dict, 
         return
     if action == 'change' and 'stage_id' not in (previous or {}):
         return  # mudou outra coisa no negócio, não a etapa
+    if (pd.auto_skip_origins or pd.auto_skip_label_ids) and 'origin' not in deal:
+        deal = {**pipedrive.get_deal(pd.api_key, deal['id']), **deal}  # evento sem origem/etiquetas: busca o negócio
+    if reason := _skip_reason(pd, deal):
+        audit(pd, 'Abertura', reason, deal_id=deal['id'], contact=contact, level=PipedriveEvent.SKIPPED)
+        return
     if pd.auto_only_in_hours and next_ai_opening(pd.lead_account.agent, timezone.now()) is not None:
         # fora do horário da IA: fica de fora, não espera abrir
         audit(pd, 'Abertura', 'fora do horário da IA ("só no horário" ligado)', deal_id=deal['id'], contact=contact, level=PipedriveEvent.SKIPPED)
@@ -303,14 +317,15 @@ def _next_followup_at(pd: PipedriveAccount, step: int, after):
 
 
 def _deal_open(pd: PipedriveAccount, deal_id: int, stage_ids: list[int] | None = None) -> bool | None:
-    """Negócio ainda aberto (e numa das etapas, se pedir)? None: Pipedrive fora do ar, tenta no próximo minuto."""
+    """Negócio ainda aberto, sem origem/etiqueta excluída (e numa das etapas, se pedir)?
+    None: Pipedrive fora do ar, tenta no próximo minuto. Etiqueta posta durante a espera também barra."""
     try:
         deal = pipedrive.get_deal(pd.api_key, deal_id)
     except NotFound:
         return False
     except PipedriveError:
         return None
-    return deal.get('status') == 'open' and (stage_ids is None or deal.get('stage_id') in stage_ids)
+    return deal.get('status') == 'open' and (stage_ids is None or deal.get('stage_id') in stage_ids) and not _skip_reason(pd, deal)
 
 
 def dispatch_deal_openings() -> None:
@@ -338,7 +353,7 @@ def dispatch_deal_openings() -> None:
         elif is_open:
             _send_opening(pd, opening)
         else:
-            audit(pd, 'Abertura', 'negócio fechado ou fora das etapas na hora de enviar', deal_id=opening.deal_id, contact=contact, level=PipedriveEvent.SKIPPED)
+            audit(pd, 'Abertura', 'negócio fechado, fora das etapas ou excluído pelos filtros na hora de enviar', deal_id=opening.deal_id, contact=contact, level=PipedriveEvent.SKIPPED)
 
     for opening in DealOpening.objects.filter(followup_at__lte=now).select_related(*related):
         if not DealOpening.objects.filter(pk=opening.pk, followup_at=opening.followup_at).update(followup_at=None):
@@ -368,7 +383,7 @@ def _outside_hours(pd: PipedriveAccount, now):
 
 def update_auto_open(
     company, stage_ids: list[int], template: dict, only_in_hours: bool, rules: list[dict] = (),
-    delay_seconds: int = 0, followups: list[dict] = (),
+    delay_seconds: int = 0, followups: list[dict] = (), skip_origins: list[str] = (), skip_label_ids: list[int] = (),
 ) -> PipedriveAccount:
     account = get_pipedrive_account(company)
     rules = [{**r, 'values': [v.strip() for v in r['values'] if v.strip()]} for r in rules]
@@ -393,7 +408,12 @@ def update_auto_open(
     account.auto_only_in_hours = only_in_hours
     account.auto_delay_seconds = delay_seconds
     account.auto_followups = list(followups)
-    account.save(update_fields=['auto_stage_ids', 'auto_template', 'auto_rules', 'auto_only_in_hours', 'auto_delay_seconds', 'auto_followups'])
+    account.auto_skip_origins = list(dict.fromkeys(skip_origins))
+    account.auto_skip_label_ids = list(dict.fromkeys(skip_label_ids))
+    account.save(update_fields=[
+        'auto_stage_ids', 'auto_template', 'auto_rules', 'auto_only_in_hours', 'auto_delay_seconds', 'auto_followups',
+        'auto_skip_origins', 'auto_skip_label_ids',
+    ])
     return account
 
 

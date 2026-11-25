@@ -1102,3 +1102,61 @@ class PipedriveAuditTests(BaseCrmTestCase):
         mock_send.assert_called_once()
         self.contact.refresh_from_db()
         self.assertFalse(self.contact.ai_paused)
+
+
+@patch('apps.crm.services.send_template_message')
+class PipedriveAutoOpenFilterTests(BaseCrmTestCase):
+    """Filtros: negócio criado manualmente ou com etiqueta excluída não recebe abertura nem follow-up."""
+
+    def setUp(self):
+        super().setUp()
+        Contact.objects.filter(pk=self.contact.pk).update(pipedrive_person_id=600)
+        PipedriveAccount.objects.filter(pk=self.pd.pk).update(
+            lead_account=self.account, auto_stage_ids=[7], auto_only_in_hours=False,
+            auto_template={'template_name': 'oi', 'language': 'pt_BR', 'body_params': [], 'header_media_id': ''},
+            auto_skip_origins=['ManuallyCreated'], auto_skip_label_ids=[37],
+        )
+        self.url = f'/api/companies/pipedrive/webhook/{self.pd.webhook_token}'
+
+    def _post(self, deal_id=90, **deal):
+        data = {'id': deal_id, 'person_id': 600, 'stage_id': 7, 'status': 'open', **deal}
+        body = {'meta': {'action': 'create', 'entity': 'deal'}, 'data': data}
+        return self.client.post(self.url, body, content_type='application/json')
+
+    def test_manual_and_labeled_deals_skipped_with_audit(self, mock_send):
+        self._post(deal_id=90, origin='ManuallyCreated', label_ids=[])
+        self._post(deal_id=91, origin='API', label_ids=[12, 37])
+        mock_send.assert_not_called()
+        reasons = sorted(PipedriveEvent.objects.values_list('message', flat=True))
+        self.assertEqual(reasons, ['etiqueta do negócio excluída', 'origem do negócio excluída (ManuallyCreated)'])
+        self._post(deal_id=92, origin='API', label_ids=[12])
+        mock_send.assert_called_once()
+
+    @patch('apps.crm.pipedrive.get_deal', return_value={'id': 93, 'origin': 'ManuallyCreated', 'label_ids': []})
+    def test_event_without_origin_fetches_deal(self, mock_deal, mock_send):
+        self._post(deal_id=93)
+        mock_deal.assert_called_once_with('pd-key', 93)
+        mock_send.assert_not_called()
+
+    @patch('apps.crm.pipedrive.get_deal')
+    def test_label_added_during_wait_blocks_opening(self, mock_deal, mock_send):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        PipedriveAccount.objects.filter(pk=self.pd.pk).update(auto_delay_seconds=60)
+        self._post(origin='API', label_ids=[])
+        mock_deal.return_value = {'status': 'open', 'stage_id': 7, 'origin': 'API', 'label_ids': [37]}
+        with patch('apps.crm.services.timezone.now', return_value=timezone.now() + timedelta(minutes=2)):
+            services.dispatch_deal_openings()
+        mock_send.assert_not_called()
+
+    def test_save_filters(self, mock_send):
+        with patch('apps.crm.services.get_template_send_info'):
+            response = self.client.put(f'{self.base}/pipedrive/auto-open', {
+                'stage_ids': [7], 'template': {'template_name': 'oi', 'language': 'pt_BR'},
+                'skip_origins': ['ManuallyCreated', 'Import'], 'skip_label_ids': [37, 37],
+            }, content_type='application/json', headers=self.auth)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['auto_skip_origins'], ['ManuallyCreated', 'Import'])
+        self.assertEqual(response.json()['auto_skip_label_ids'], [37])

@@ -454,6 +454,18 @@ const autoRules = ref<AutoRule[]>([])
 const autoDelay = ref(0)
 const MAX_FOLLOWUPS = 10
 const autoFollowups = ref<AutoFollowup[]>([])
+// filtros: valores do campo "origin" do negócio no Pipedrive e etiquetas do negócio
+const ORIGIN_ITEMS = [
+  { label: 'Criado manualmente', value: 'ManuallyCreated' },
+  { label: 'Importação', value: 'Import' },
+  { label: 'API (site, formulários, integrações)', value: 'API' },
+  { label: 'Automação do Pipedrive', value: 'Automation' },
+  { label: 'Formulário web do Pipedrive', value: 'WebForms' }
+]
+const autoSkipOrigins = ref<string[]>([])
+const autoSkipLabelIds = ref<number[]>([])
+const dealLabels = ref<{ id: number, name: string }[]>([])
+const dealLabelItems = computed(() => dealLabels.value.map(l => ({ label: l.name, value: l.id })))
 const savingAuto = ref(false)
 const allStageItems = computed(() => pipelines.value.flatMap(p => p.stages.map(s => ({ label: `${p.name} > ${s.name}`, value: s.id }))))
 watch(pipedrive, (config) => {
@@ -463,6 +475,8 @@ watch(pipedrive, (config) => {
   autoRules.value = structuredClone(toRaw(config?.auto_rules ?? []))
   autoDelay.value = config?.auto_delay_seconds ?? 0
   autoFollowups.value = structuredClone(toRaw(config?.auto_followups ?? []))
+  autoSkipOrigins.value = [...(config?.auto_skip_origins ?? [])]
+  autoSkipLabelIds.value = [...(config?.auto_skip_label_ids ?? [])]
   fieldMap.value = (config?.field_map ?? []).map(m => ({ ref: `${m.source}:${m.key}`, contact_field: m.contact_field }))
 })
 const autoReady = computed(() => !autoStageIds.value.length || (
@@ -480,7 +494,9 @@ async function saveAutoOpen() {
         rules: autoRules.value,
         only_in_hours: autoOnlyInHours.value,
         delay_seconds: autoDelay.value || 0,
-        followups: autoFollowups.value
+        followups: autoFollowups.value,
+        skip_origins: autoSkipOrigins.value,
+        skip_label_ids: autoSkipLabelIds.value
       }
     })
     toast.add({ title: autoStageIds.value.length ? 'IA vai atender os negócios novos' : 'Atendimento automático desligado', color: 'success' })
@@ -505,6 +521,7 @@ watch(() => pipedrive.value?.id, async (id) => {
   loadContactFields()
   try {
     pipedriveFields.value = await api<PipedriveField[]>(`/companies/${companyId.value}/pipedrive/fields`)
+    dealLabels.value = await api<{ id: number, name: string }[]>(`/companies/${companyId.value}/pipedrive/deal-labels`)
   } catch (error) {
     toast.add({ title: apiErrorDetail(error, 'Falha ao carregar campos do Pipedrive'), color: 'error' })
   }
@@ -746,6 +763,14 @@ async function disconnectPipedrive() {
                     class="w-full"
                   />
                 </UFormField>
+                <div v-if="autoStageIds.length" class="grid sm:grid-cols-2 gap-3">
+                  <AppField label="Não atender negócios com origem" tip="Origem é como o negócio foi criado no Pipedrive. Ex: marque &quot;Criado manualmente&quot; para a IA não falar com negócios que a equipe cadastrou na mão">
+                    <USelectMenu v-model="autoSkipOrigins" :items="ORIGIN_ITEMS" value-key="value" multiple placeholder="Nenhuma" class="w-full" />
+                  </AppField>
+                  <AppField label="Não atender negócios com etiqueta" tip="Negócio com qualquer uma dessas etiquetas fica de fora. Vale também se a etiqueta for colocada durante a espera ou antes de um follow-up">
+                    <USelectMenu v-model="autoSkipLabelIds" :items="dealLabelItems" value-key="value" multiple placeholder="Nenhuma" class="w-full" />
+                  </AppField>
+                </div>
                 <template v-if="autoStageIds.length && pipedrive.lead_account_id">
                   <AppField label="Esperar antes de enviar (segundos)" tip="60 = 1 minuto, 300 = 5 minutos. 0 manda na hora. Se o lead escrever, o negócio for fechado ou sair da etapa durante a espera, a abertura não sai">
                     <UInput v-model.number="autoDelay" type="number" min="0" max="86400" class="w-32" />

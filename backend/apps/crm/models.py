@@ -21,7 +21,10 @@ class PipedriveAccount(models.Model):
     # negócio que entra numa dessas etapas recebe o template de abertura e a IA cuida das respostas
     auto_stage_ids = ArrayField(models.IntegerField(), default=list, blank=True)
     auto_template = models.JSONField(default=dict, blank=True)  # {template_name, language, body_params, header_media_id}
-    auto_only_in_hours = models.BooleanField(default=True)  # fora do horário da IA o negócio fica de fora (não espera)
+    auto_only_in_hours = models.BooleanField(default=True)
+    # negócio com uma dessas origens (campo origin do Pipedrive) ou etiquetas fica de fora da abertura e dos follow-ups
+    auto_skip_origins = ArrayField(models.CharField(max_length=40), default=list, blank=True)
+    auto_skip_label_ids = ArrayField(models.IntegerField(), default=list, blank=True)  # fora do horário da IA o negócio fica de fora (não espera)
     # template por valor de campo do contato, primeira regra que casa; nenhuma casou: auto_template
     auto_rules = models.JSONField(default=list, blank=True)  # [{field, values: [...], template: {...}}]
     # campo personalizado do Pipedrive (negócio ou pessoa) copiado pro campo do contato a cada evento de negócio

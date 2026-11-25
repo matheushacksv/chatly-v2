@@ -42,6 +42,8 @@ class AutoOpenDTO(Schema):
     only_in_hours: bool = True
     delay_seconds: int = Field(0, ge=0, le=86400)
     followups: list[AutoFollowupDTO] = Field([], max_length=MAX_FOLLOWUPS)
+    skip_origins: list[str] = []
+    skip_label_ids: list[int] = []
 
 
 class FieldMapItemDTO(Schema):
@@ -86,7 +88,7 @@ class PipedriveAccountOutDTO(ModelSchema):
 
     class Meta:
         model = PipedriveAccount
-        fields = ['id', 'default_pipeline_id', 'default_stage_id', 'auto_stage_ids', 'auto_template', 'auto_rules', 'auto_only_in_hours', 'auto_delay_seconds', 'auto_followups', 'field_map', 'created_at']
+        fields = ['id', 'default_pipeline_id', 'default_stage_id', 'auto_stage_ids', 'auto_template', 'auto_rules', 'auto_only_in_hours', 'auto_delay_seconds', 'auto_followups', 'auto_skip_origins', 'auto_skip_label_ids', 'field_map', 'created_at']
 
     @staticmethod
     def resolve_receiving_events(obj):
