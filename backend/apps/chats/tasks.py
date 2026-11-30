@@ -70,11 +70,18 @@ def process_incoming_message(self, message_id: int, deferred: bool = False, pend
             return
         history = services.build_history(contact, exclude_pk=message.pk)
         image, mime_type = None, ''
-        if message.message_type == 'image':
+        if message.message_type in ('image', 'sticker'):
             image, mime_type = whatsapp.download_media(account, message.media_id)
 
         tools, tool_state = ai_tools.build_tools(contact)
-        reply = ai.generate_reply(account.agent, history, message.content, image=image, mime_type=mime_type, memory=_memory_with_fields(contact), tools=tools, variables=_prompt_variables(contact))
+        context = {'memory': _memory_with_fields(contact), 'tools': tools, 'variables': _prompt_variables(contact)}
+        try:
+            reply = ai.generate_reply(account.agent, history, message.content, image=image, mime_type=mime_type, **context)
+        except Exception:
+            if message.message_type != 'sticker':
+                raise
+            # figurinha animada pode ser recusada pelo modelo: responde só ao "[figurinha]"
+            reply = ai.generate_reply(account.agent, history, message.content, **context)
         parts = [p.strip() for p in (reply.split('\n\n') if account.agent.split_messages else [reply]) if p.strip()]
     except Exception as exc:
         raise self.retry(exc=exc, countdown=2**self.request.retries)

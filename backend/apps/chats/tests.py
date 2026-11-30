@@ -2676,6 +2676,39 @@ class ProcessIncomingMessageTests(BaseChatsTestCase):
         )
         self.assertTrue(Message.objects.filter(wa_message_id='wamid.resp-img', direction='out').exists())
 
+    @patch('apps.chats.whatsapp.send_text', return_value='wamid.resp-stk')
+    @patch('apps.chats.whatsapp.download_media', return_value=(b'webp-bytes', 'image/webp'))
+    @patch('apps.ai.generate_reply')
+    def test_task_passes_sticker_image_to_ai(self, mock_generate, mock_download, mock_send):
+        mock_generate.return_value = 'Bom dia!'
+        incoming = Message.objects.create(
+            contact=self.contact, direction='in', content='[figurinha]',
+            message_type='sticker', media_id='media-stk', wa_message_id='wamid.stk-task',
+        )
+
+        tasks.process_incoming_message(incoming.pk)
+
+        mock_download.assert_called_once_with(self.account, 'media-stk')
+        self.assertEqual(mock_generate.call_args.kwargs['image'], b'webp-bytes')
+        self.assertEqual(mock_generate.call_args.kwargs['mime_type'], 'image/webp')
+        self.assertTrue(Message.objects.filter(wa_message_id='wamid.resp-stk', direction='out').exists())
+
+    @patch('apps.chats.whatsapp.send_text', return_value='wamid.resp-stk2')
+    @patch('apps.chats.whatsapp.download_media', return_value=(b'animated-webp', 'image/webp'))
+    @patch('apps.ai.generate_reply')
+    def test_task_answers_sticker_as_text_when_model_rejects_image(self, mock_generate, mock_download, mock_send):
+        mock_generate.side_effect = [RuntimeError('model run failed: invalid image'), 'Bom dia!']
+        incoming = Message.objects.create(
+            contact=self.contact, direction='in', content='[figurinha]',
+            message_type='sticker', media_id='media-stk2', wa_message_id='wamid.stk-task2',
+        )
+
+        tasks.process_incoming_message(incoming.pk)
+
+        self.assertEqual(mock_generate.call_count, 2)
+        self.assertNotIn('image', mock_generate.call_args.kwargs)
+        self.assertEqual(mock_send.call_args.args[2], 'Bom dia!')
+
     @patch('apps.chats.whatsapp.send_text')
     @patch('apps.ai.transcribe_audio')
     @patch('apps.chats.whatsapp.download_media')
