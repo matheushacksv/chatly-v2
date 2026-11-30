@@ -1,3 +1,4 @@
+import json
 import re
 
 import httpx
@@ -35,6 +36,7 @@ SUMMARY_PROMPT = (
     'Cada linha com uma ou duas frases curtas: a equipe lê em 20 segundos. Não escreva o que não aconteceu '
     '(nada de "não informou" ou "sem objeções"), não repita a mesma informação em duas linhas e não use markdown.'
 )
+FENCE_RE = re.compile(r'```(?:json)?\s*(.*?)```', re.S)
 VAR_RE = re.compile(r'\{\{\s*(\w+)\s*\}\}')
 WEEKDAYS = ('segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado', 'domingo')
 
@@ -65,6 +67,20 @@ ABUSE_PROMPT = (
 def _tool_names(tools) -> set[str]:
     # função comum (produção) ou Function do Agno (teste no painel)
     return {getattr(t, 'name', None) or getattr(t, '__name__', '') for t in tools or []}
+
+
+def _is_json_object(text: str) -> bool:
+    try:
+        return isinstance(json.loads(text), dict)
+    except ValueError:
+        return False
+
+
+def _drop_leaked_tool_args(reply: str) -> str:
+    """O gpt às vezes escreve os argumentos da ferramenta como texto (```json {...}```) em vez de chamá-la;
+    isso nunca é resposta para o cliente."""
+    reply = FENCE_RE.sub(lambda m: '' if _is_json_object(m.group(1)) else m.group(0), reply).strip()
+    return '' if _is_json_object(reply) else reply
 
 
 def _run(agno_agent: AgnoAgent, *args, **kwargs) -> str:
@@ -138,7 +154,7 @@ def generate_reply(
         tools=tools,
     )
     images = [Image(content=image, mime_type=mime_type)] if image else None
-    return _run(agno_agent, text, images=images)
+    return _drop_leaked_tool_args(_run(agno_agent, text, images=images))
 
 
 def transcribe_audio(content: bytes, mime_type: str) -> str:

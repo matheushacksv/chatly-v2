@@ -523,6 +523,21 @@ class SplitTextTests(TestCase):
         self.assertEqual(services.split_text('   \n\n  '), [])
 
 
+class LeakedToolArgsTests(TestCase):
+    def test_drops_tool_args_written_as_text(self):
+        leaked = '```json\n{\n  "data_hora": "2026-12-01T09:00",\n  "mensagem": "Retomando"\n}\n```'
+        self.assertEqual(ai._drop_leaked_tool_args(leaked), '')
+        self.assertEqual(ai._drop_leaked_tool_args('{"data_hora": "2026-12-01T09:00"}'), '')
+
+    def test_keeps_text_around_leaked_block(self):
+        reply = 'Combinado, amanhã eu te chamo.\n\n```json\n{"data_hora": "2026-12-01T09:00"}\n```'
+        self.assertEqual(ai._drop_leaked_tool_args(reply), 'Combinado, amanhã eu te chamo.')
+
+    def test_keeps_normal_reply(self):
+        for reply in ('Olá! Tudo bem?', 'Use {nome} no campo', '```\nnão é json\n```'):
+            self.assertEqual(ai._drop_leaked_tool_args(reply), reply)
+
+
 class DocumentEndpointTests(BaseAgentsTestCase):
     def setUp(self):
         super().setUp()

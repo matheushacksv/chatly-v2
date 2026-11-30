@@ -75,7 +75,7 @@ def process_incoming_message(self, message_id: int, deferred: bool = False, pend
 
         tools, tool_state = ai_tools.build_tools(contact)
         reply = ai.generate_reply(account.agent, history, message.content, image=image, mime_type=mime_type, memory=_memory_with_fields(contact), tools=tools, variables=_prompt_variables(contact))
-        parts = [p.strip() for p in reply.split('\n\n') if p.strip()] if account.agent.split_messages else [reply]
+        parts = [p.strip() for p in (reply.split('\n\n') if account.agent.split_messages else [reply]) if p.strip()]
     except Exception as exc:
         raise self.retry(exc=exc, countdown=2**self.request.retries)
     _send_parts(self, message_id, contact, parts, deferred, tool_state['handed_off'])
