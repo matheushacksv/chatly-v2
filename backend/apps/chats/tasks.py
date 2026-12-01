@@ -21,6 +21,7 @@ def process_incoming_message(self, message_id: int, deferred: bool = False, pend
         return
     contact = message.contact
     account = contact.account
+    ai.trace_contact(contact)
     if pending:
         # retry de envio parcial: termina a resposta que já começou a sair, sem gerar outra
         _send_parts(self, message_id, contact, pending, deferred, handed_off)
@@ -117,6 +118,7 @@ def update_contact_memory(self, contact_id: int):
     contact = Contact.objects.select_related('account__agent__credential').filter(pk=contact_id).first()
     if contact is None:
         return
+    ai.trace_contact(contact)
     try:
         history = services.build_history(contact)
         contact.memory = ai.update_memory(contact.account.agent, contact.memory, history)

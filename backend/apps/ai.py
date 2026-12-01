@@ -2,6 +2,8 @@ import json
 import re
 
 import httpx
+import sentry_sdk
+import sentry_sdk.ai
 from agno.agent import Agent as AgnoAgent
 from agno.media import Image
 from agno.models.anthropic import Claude
@@ -83,10 +85,36 @@ def _drop_leaked_tool_args(reply: str) -> str:
     return '' if _is_json_object(reply) else reply
 
 
+def trace_contact(contact) -> None:
+    """Sentry Agent Tracing: as chamadas de IA da task entram na conversa do contato. Id opaco, sem nome nem telefone."""
+    sentry_sdk.ai.set_conversation_id(f'contact-{contact.pk}')
+    sentry_sdk.set_user({'id': f'contact-{contact.pk}'})
+    sentry_sdk.set_tag('company_id', contact.account.company_id)
+
+
+def _trace_tool(function_name: str, function_call, arguments: dict):
+    # tool_hooks do Agno: cada ferramenta vira um span no Sentry (só nome e tempo, sem argumentos)
+    with sentry_sdk.start_span(
+        name=f'execute_tool {function_name}',
+        attributes={'sentry.op': 'gen_ai.execute_tool', 'gen_ai.operation.name': 'execute_tool', 'gen_ai.tool.name': function_name},
+    ):
+        return function_call(**arguments)
+
+
 def _run(agno_agent: AgnoAgent, *args, **kwargs) -> str:
-    result = agno_agent.run(*args, **kwargs)
-    if result.status == RunStatus.error:
-        raise RuntimeError(f'model run failed: {result.content}')
+    # span do agente no Sentry; as chamadas ao modelo (integração anthropic/openai) entram como filhas
+    with sentry_sdk.start_span(
+        name=f'invoke_agent {agno_agent.name}',
+        attributes={
+            'sentry.op': 'gen_ai.invoke_agent',
+            'gen_ai.operation.name': 'invoke_agent',
+            'gen_ai.agent.name': agno_agent.name,
+            'gen_ai.request.model': agno_agent.model.id,
+        },
+    ):
+        result = agno_agent.run(*args, **kwargs)
+        if result.status == RunStatus.error:
+            raise RuntimeError(f'model run failed: {result.content}')
     return result.content or ''
 
 
@@ -148,10 +176,12 @@ def generate_reply(
     if 'encerrar_por_abuso' in names:
         system_message += ABUSE_PROMPT
     agno_agent = AgnoAgent(
+        name=agent.name,
         model=_build_model(agent),
         system_message=system_message,
         additional_input=[Message(role=m['role'], content=m['content']) for m in history],
         tools=tools,
+        tool_hooks=[_trace_tool],
     )
     images = [Image(content=image, mime_type=mime_type)] if image else None
     return _drop_leaked_tool_args(_run(agno_agent, text, images=images))
@@ -171,11 +201,11 @@ def transcribe_audio(content: bytes, mime_type: str) -> str:
 
 def update_memory(agent: Agent, memory: str, history: list[dict]) -> str:
     conversation = '\n'.join(f'{m["role"]}: {m["content"]}' for m in history)
-    agno_agent = AgnoAgent(model=_build_model(agent), system_message=MEMORY_PROMPT)
+    agno_agent = AgnoAgent(name='Memória do contato', model=_build_model(agent), system_message=MEMORY_PROMPT)
     prompt = f'<anotacoes_atuais>\n{memory}\n</anotacoes_atuais>\n\n<conversa_recente>\n{conversation}\n</conversa_recente>'
     return _run(agno_agent, prompt)[:MEMORY_MAX_CHARS]
 
 
 def summarize_conversation(agent: Agent, conversation: str) -> str:
-    agno_agent = AgnoAgent(model=_build_model(agent), system_message=SUMMARY_PROMPT)
+    agno_agent = AgnoAgent(name='Resumo para o CRM', model=_build_model(agent), system_message=SUMMARY_PROMPT)
     return _run(agno_agent, f'<conversa>\n{conversation}\n</conversa>').strip()

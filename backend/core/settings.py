@@ -227,9 +227,21 @@ TRIAL_DAYS = config('TRIAL_DAYS', default=14, cast=int)
 
 # Sentry: o SDK lê SENTRY_DSN, SENTRY_ENVIRONMENT e SENTRY_RELEASE do ambiente; sem DSN não envia nada (dev, testes).
 # Django, Celery, Redis e httpx entram sozinhos. Conversa de cliente não sai daqui: nada de corpo de requisição,
-# variáveis locais (mensagens, chaves de API), parâmetros de SQL nem prompt/resposta da IA.
+# variáveis locais (mensagens, chaves de API), parâmetros de SQL nem prompt/resposta da IA (decisão: só métricas da IA).
+SENTRY_AI_TASKS = {
+    'apps.chats.tasks.process_incoming_message',
+    'apps.chats.tasks.update_contact_memory',
+    'apps.crm.tasks.note_ai_conversation',
+}
+
+
+def _traces_sampler(context: dict) -> float:
+    # toda execução da IA vira trace (Agent Tracing: custo, tokens, ferramentas); o resto fica em 10%
+    return 1.0 if context.get('celery_job', {}).get('task') in SENTRY_AI_TASKS else 0.1
+
+
 sentry_sdk.init(
-    traces_sample_rate=0.1,
+    traces_sampler=_traces_sampler,
     # warning em diante vira log no Sentry, logger.error/exception vira issue; info de lib (httpx, celery) fica de fora
     integrations=[LoggingIntegration(level=logging.WARNING, event_level=logging.ERROR)],
     data_collection={

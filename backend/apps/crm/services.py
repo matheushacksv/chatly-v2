@@ -543,6 +543,7 @@ def note_ai_conversation(contact_id: int):
     pd = PipedriveAccount.objects.filter(company_id=contact.account.company_id).first() if contact else None
     if pd is None:
         return None
+    ai.trace_contact(contact)
     noted_at = contact.crm_noted_at
     # ponytail: primeira nota pega só as últimas 24h, não o histórico inteiro
     since = noted_at or timezone.now() - timedelta(days=1)
