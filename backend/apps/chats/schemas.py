@@ -6,7 +6,7 @@ from django.utils import timezone
 from pydantic import Field
 
 from apps.agents.services import next_ai_opening
-from apps.chats.models import Campaign, Contact, ContactField, FollowUp, QuickReply, ToolCall, Message, Sticker, Tag, WhatsAppAccount
+from apps.chats.models import AIRun, Campaign, Contact, ContactField, FollowUp, QuickReply, ToolCall, Message, Sticker, Tag, WhatsAppAccount
 
 
 class WhatsAppAccountInDTO(Schema):
@@ -304,6 +304,19 @@ class FollowUpOutDTO(ModelSchema):
 class ContactAIActivityDTO(Schema):
     tool_calls: list[ToolCallOutDTO]
     followups: list[FollowUpOutDTO]
+
+
+class AIRunOutDTO(ModelSchema):
+    message_id: int
+    tool_calls: list[ToolCallOutDTO]
+
+    class Meta:
+        model = AIRun
+        fields = ['id', 'status', 'reason', 'model', 'input_tokens', 'output_tokens', 'duration_ms', 'steps', 'replies', 'created_at']
+
+    @staticmethod
+    def resolve_tool_calls(obj):
+        return obj.tool_calls.all()
 
 
 class QuickReplyInDTO(Schema):

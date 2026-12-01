@@ -1,5 +1,6 @@
 import json
 import re
+import time
 
 import httpx
 import sentry_sdk
@@ -101,7 +102,7 @@ def _trace_tool(function_name: str, function_call, arguments: dict):
         return function_call(**arguments)
 
 
-def _run(agno_agent: AgnoAgent, *args, **kwargs) -> str:
+def _run(agno_agent: AgnoAgent, *args, trace: dict | None = None, **kwargs) -> str:
     # span do agente no Sentry; as chamadas ao modelo (integração anthropic/openai) entram como filhas
     with sentry_sdk.start_span(
         name=f'invoke_agent {agno_agent.name}',
@@ -112,7 +113,14 @@ def _run(agno_agent: AgnoAgent, *args, **kwargs) -> str:
             'gen_ai.request.model': agno_agent.model.id,
         },
     ):
+        started = time.monotonic()
         result = agno_agent.run(*args, **kwargs)
+        if trace is not None:
+            # modelo, tokens e tempo da execução: o dono vê na conversa (AIRun)
+            trace['model'] = agno_agent.model.id
+            trace['input_tokens'] = getattr(result.metrics, 'input_tokens', None)
+            trace['output_tokens'] = getattr(result.metrics, 'output_tokens', None)
+            trace['duration_ms'] = int((time.monotonic() - started) * 1000)
         if result.status == RunStatus.error:
             raise RuntimeError(f'model run failed: {result.content}')
     return result.content or ''
@@ -132,12 +140,14 @@ def _build_model(agent: Agent) -> Claude | OpenAIResponses:
     return Claude(id=model_id, api_key=credential.api_key)
 
 
-def _knowledge_context(agent: Agent, text: str) -> str:
+def _knowledge_context(agent: Agent, text: str, trace: dict | None = None) -> str:
     chunks = DocumentChunk.objects.filter(document__agent=agent, document__status='ready')
     if not chunks.exists():
         return ''
     vector = embed_text([text])[0]
-    top = chunks.order_by(CosineDistance('embedding', vector))[:4]
+    top = list(chunks.select_related('document').order_by(CosineDistance('embedding', vector))[:4])
+    if trace is not None:
+        trace['knowledge'] = {'documents': sorted({chunk.document.name for chunk in top}), 'chunks': len(top)}
     return '\n\n'.join(chunk.content for chunk in top)
 
 
@@ -157,15 +167,17 @@ def render_prompt(prompt: str, variables: dict[str, str]) -> str:
 
 
 def generate_reply(
-    agent: Agent, history: list[dict], text: str, image: bytes | None = None, mime_type: str = '', memory='', tools=None, variables=None
+    agent: Agent, history: list[dict], text: str, image: bytes | None = None, mime_type: str = '', memory='', tools=None, variables=None,
+    trace: dict | None = None,
 ) -> str:
+    """trace: se vier, recebe o que entrou no contexto (base de conhecimento), modelo, tokens e tempo."""
     now = timezone.localtime()
     # sem isso a IA não sabe que dia é hoje e erra "segunda que vem", "depois do dia 14"
     system_message = render_prompt(agent.prompt, variables or {})
     system_message += f'\n\nAgora: {WEEKDAYS[now.weekday()]}, {now:%d/%m/%Y %H:%M} (horário de Brasília).'
     if memory:
         system_message += f'\n\nAnotações sobre este cliente:\n<memory>\n{memory}\n</memory>'
-    context = _knowledge_context(agent, text)
+    context = _knowledge_context(agent, text, trace)
     if context:
         system_message += f'\n\nUse as informações abaixo quando forem relevantes:\n<knowledge>\n{context}\n</knowledge>'
     if agent.split_messages:
@@ -184,7 +196,7 @@ def generate_reply(
         tool_hooks=[_trace_tool],
     )
     images = [Image(content=image, mime_type=mime_type)] if image else None
-    return _drop_leaked_tool_args(_run(agno_agent, text, images=images))
+    return _drop_leaked_tool_args(_run(agno_agent, text, images=images, trace=trace))
 
 
 def transcribe_audio(content: bytes, mime_type: str) -> str:

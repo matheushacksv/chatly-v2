@@ -22,7 +22,7 @@ from django.core.files.base import ContentFile
 
 from apps.accounts.models import User
 from apps.agents.models import Agent, Credential, Document, DocumentChunk
-from apps.chats.models import Campaign, Contact, ContactField, FollowUp, Message, ToolCall, Sticker, Tag, TemplateHeaderMedia, WhatsAppAccount
+from apps.chats.models import AIRun, Campaign, Contact, ContactField, FollowUp, Message, ToolCall, Sticker, Tag, TemplateHeaderMedia, WhatsAppAccount
 from apps.companies import plans
 from apps.companies.models import Company, Membership
 from apps.crm.models import PipedriveAccount
@@ -2302,7 +2302,7 @@ class ProcessIncomingMessageTests(BaseChatsTestCase):
         # histórico exclui a mensagem sendo respondida - sobra só a out antiga
         mock_generate.assert_called_once_with(
             self.agent, [{'role': 'assistant', 'content': 'Olá! Como posso ajudar?'}], 'Oi',
-            image=None, mime_type='', memory='', tools=ANY, variables=ANY,
+            image=None, mime_type='', memory='', tools=ANY, variables=ANY, trace=ANY,
         )
         mock_send.assert_called_once_with(self.account, '5511999999999', 'Resposta gerada')
         reply = Message.objects.get(wa_message_id='wamid.resposta')
@@ -2672,7 +2672,7 @@ class ProcessIncomingMessageTests(BaseChatsTestCase):
         mock_generate.assert_called_once_with(
             self.agent,
             [{'role': 'user', 'content': 'Oi'}, {'role': 'assistant', 'content': 'Olá! Como posso ajudar?'}],
-            '[imagem]', image=b'jpeg-bytes', mime_type='image/jpeg', memory='', tools=ANY, variables=ANY,
+            '[imagem]', image=b'jpeg-bytes', mime_type='image/jpeg', memory='', tools=ANY, variables=ANY, trace=ANY,
         )
         self.assertTrue(Message.objects.filter(wa_message_id='wamid.resp-img', direction='out').exists())
 
@@ -2732,7 +2732,7 @@ class ProcessIncomingMessageTests(BaseChatsTestCase):
         self.assertEqual(incoming.content, 'Quero comprar por áudio')
         # IA recebe transcript como texto puro, sem imagem
         self.assertEqual(mock_generate.call_args.args[2], 'Quero comprar por áudio')
-        self.assertEqual(mock_generate.call_args.kwargs, {'image': None, 'mime_type': '', 'memory': '', 'tools': ANY, 'variables': ANY})
+        self.assertEqual(mock_generate.call_args.kwargs, {'image': None, 'mime_type': '', 'memory': '', 'tools': ANY, 'variables': ANY, 'trace': ANY})
 
     @patch('apps.chats.whatsapp.send_text')
     @patch('apps.ai.transcribe_audio')
@@ -2810,7 +2810,7 @@ class ProcessIncomingMessageTests(BaseChatsTestCase):
                 {'role': 'assistant', 'content': 'Olá! Como posso ajudar?'},
                 {'role': 'user', 'content': 'oi'},
             ],
-            'tudo bem?', image=None, mime_type='', memory='', tools=ANY, variables=ANY,
+            'tudo bem?', image=None, mime_type='', memory='', tools=ANY, variables=ANY, trace=ANY,
         )
         self.assertTrue(Message.objects.filter(wa_message_id='wamid.resp-debounce', direction='out').exists())
 
@@ -5114,3 +5114,72 @@ class CampaignRecipientsTests(BaseChatsTestCase):
         campaign = Campaign.objects.create(account=self.account, name='c', template_name='t', template_language='pt_BR')
         with self.assertRaises(NotFound):
             services.campaign_recipients(self.other_company, campaign.pk)
+
+
+@patch('apps.chats.events.publish')
+class AIRunTests(BaseChatsTestCase):
+    """O dono vê na conversa o que a IA fez em cada mensagem, ou por que não respondeu."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = patch('apps.chats.tasks.update_contact_memory.delay')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.incoming = Message.objects.get(wa_message_id='wamid.1')
+
+    @patch('apps.chats.whatsapp.send_text', return_value='wamid.out')
+    @patch('apps.ai.generate_reply')
+    def test_reply_records_context_tools_and_metrics(self, mock_generate, _mock_send, _mock_pub):
+        Contact.objects.filter(pk=self.contact.pk).update(memory='Gosta de café')
+
+        def reply(*args, tools, trace, **kwargs):
+            next(t for t in tools if t.__name__ == 'transferir_para_atendente')(motivo='quer humano')
+            trace.update(knowledge={'documents': ['FAQ'], 'chunks': 2}, model='claude-x', input_tokens=900, output_tokens=40, duration_ms=1200)
+            return 'Vou chamar alguém.'
+
+        mock_generate.side_effect = reply
+
+        tasks.process_incoming_message(self.incoming.pk)
+
+        run = AIRun.objects.get(message=self.incoming)
+        self.assertEqual(run.status, AIRun.Status.REPLIED)
+        self.assertEqual([step['type'] for step in run.steps], ['memory', 'knowledge'])
+        self.assertIn('Gosta de café', run.steps[0]['text'])
+        self.assertEqual(run.steps[1]['documents'], ['FAQ'])
+        self.assertEqual((run.model, run.input_tokens, run.output_tokens, run.duration_ms, run.replies), ('claude-x', 900, 40, 1200, 1))
+        self.assertEqual([c.name for c in run.tool_calls.all()], ['transferir_para_atendente'])
+
+    @patch('apps.ai.generate_reply')
+    def test_paused_conversation_records_why_ai_did_not_reply(self, mock_generate, _mock_pub):
+        Contact.objects.filter(pk=self.contact.pk).update(ai_paused=True, ai_resume_at=None)
+
+        tasks.process_incoming_message(self.incoming.pk)
+
+        mock_generate.assert_not_called()
+        run = AIRun.objects.get(message=self.incoming)
+        self.assertEqual(run.status, AIRun.Status.SKIPPED)
+        self.assertIn('pausada', run.reason)
+
+    @patch('apps.ai.generate_reply', side_effect=RuntimeError('model run failed: 529'))
+    def test_model_error_marks_run_failed(self, _mock_generate, _mock_pub):
+        with self.assertRaises(RuntimeError):
+            tasks.process_incoming_message(self.incoming.pk)
+
+        run = AIRun.objects.get(message=self.incoming)
+        self.assertEqual(run.status, AIRun.Status.FAILED)
+        self.assertEqual(run.reason, 'model run failed: 529 (nova tentativa)')
+
+    def test_endpoint_is_owner_only(self, _mock_pub):
+        run = AIRun.objects.create(contact=self.contact, message=self.incoming, status=AIRun.Status.REPLIED, steps=[{'type': 'memory', 'text': 'x'}])
+        ToolCall.objects.create(contact=self.contact, run=run, name='anotar_crm', arguments={'anotacao': 'a'}, result='ok')
+        ToolCall.objects.create(contact=self.contact, name='fora_da_execucao', arguments={}, result='ok')
+        url = f'/api/companies/{self.company.pk}/contacts/{self.contact.pk}/ai-runs'
+
+        body = self.client.get(url, headers=self.auth).json()
+
+        self.assertEqual(len(body), 1)
+        self.assertEqual(body[0]['message_id'], self.incoming.pk)
+        self.assertEqual([c['name'] for c in body[0]['tool_calls']], ['anotar_crm'])
+        member = User.objects.create_user(email='member-runs@a.com', password='strongpass123')
+        Membership.objects.create(company=self.company, user=member)
+        self.assertEqual(self.client.get(url, headers=auth_header(member)).status_code, 404)

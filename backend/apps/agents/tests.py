@@ -727,6 +727,16 @@ class KnowledgeContextTests(BaseAgentsTestCase):
         self.assertEqual(context, 'c1\n\nc2\n\nc3\n\nc4')
         mock_embed.assert_called_once_with(['qual o horário?'])
 
+    @patch('apps.ai.embed_text', return_value=[vec(1.0)])
+    def test_trace_gets_documents_used(self, _mock_embed):
+        self.add_chunk('c1', vec(1.0))
+        self.add_chunk('c2', vec(1.0, 0.5))
+        trace: dict = {}
+
+        ai._knowledge_context(self.agent, 'oi', trace)
+
+        self.assertEqual(trace['knowledge'], {'documents': [self.document.name], 'chunks': 2})
+
     @patch('apps.ai.embed_text')
     def test_does_not_leak_other_agent_chunks(self, mock_embed):
         # cross-tenant: só existe doc ready no agent alheio → meu agent nem embeda

@@ -180,10 +180,35 @@ class TemplateHeaderMedia(models.Model):
             models.UniqueConstraint(fields=['account', 'template_name', 'template_language'], name='unique_template_header_media')
         ]
 
+
+class AIRun(models.Model):
+    """O que a IA fez a partir de uma mensagem do cliente, ou por que não respondeu. Só o dono da empresa vê."""
+
+    class Status(models.TextChoices):
+        RUNNING = 'running', 'Gerando'
+        REPLIED = 'replied', 'Respondeu'
+        SKIPPED = 'skipped', 'Não respondeu'
+        FAILED = 'failed', 'Falhou'
+
+    contact = models.ForeignKey(Contact, on_delete=models.CASCADE, related_name='ai_runs')
+    message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name='ai_runs')  # a do cliente que disparou
+    status = models.CharField(max_length=10, choices=Status.choices)
+    reason = models.CharField(max_length=255, blank=True, default='')  # por que não respondeu ou o erro
+    model = models.CharField(max_length=100, blank=True, default='')
+    input_tokens = models.PositiveIntegerField(null=True, blank=True)
+    output_tokens = models.PositiveIntegerField(null=True, blank=True)
+    duration_ms = models.PositiveIntegerField(null=True, blank=True)
+    # o que entrou no contexto, em ordem: {'type': 'audio'|'image'|'memory'|'knowledge', ...}; ferramentas ficam em tool_calls
+    steps = models.JSONField(default=list, blank=True)
+    replies = models.PositiveSmallIntegerField(default=0)  # mensagens que a resposta virou
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 class ToolCall(models.Model):
     """Registro de cada ferramenta que a IA usou na conversa: o atendente vê o que ela fez."""
 
     contact = models.ForeignKey(Contact, on_delete=models.CASCADE, related_name='tool_calls')
+    run = models.ForeignKey(AIRun, on_delete=models.CASCADE, null=True, blank=True, related_name='tool_calls')
     name = models.CharField(max_length=64)
     arguments = models.JSONField(default=dict)
     result = models.TextField(blank=True, default='')

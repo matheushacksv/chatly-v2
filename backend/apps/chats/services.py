@@ -8,13 +8,13 @@ import phonenumbers
 from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import UploadedFile
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Exists, F, OuterRef, Q, QuerySet, Subquery
+from django.db.models import Count, Exists, F, OuterRef, Prefetch, Q, QuerySet, Subquery
 from django.utils import timezone
 from django.utils.text import slugify
 
 from apps.agents.services import get_agent
 from apps.chats import events, whatsapp
-from apps.chats.models import Campaign, Contact, ContactField, FollowUp, Message, QuickReply, ToolCall, Sticker, Tag, TemplateHeaderMedia, WhatsAppAccount
+from apps.chats.models import AIRun, Campaign, Contact, ContactField, FollowUp, Message, QuickReply, ToolCall, Sticker, Tag, TemplateHeaderMedia, WhatsAppAccount
 from apps.companies import plans
 from apps.companies.models import Company, Membership
 from core.exceptions import Conflict, NotFound, ValidationError
@@ -1107,6 +1107,19 @@ def contact_ai_activity(company: Company, contact_id: int) -> dict:
         'tool_calls': list(ToolCall.objects.filter(contact=contact).order_by('-id')[:20]),
         'followups': list(FollowUp.objects.filter(contact=contact).order_by('-id')[:5]),
     }
+
+
+AI_RUNS_LIMIT = 200
+
+
+def list_ai_runs(company: Company, contact_id: int) -> list[AIRun]:
+    """O que a IA fez em cada mensagem do cliente, das mais recentes: a conversa mostra junto da mensagem."""
+    contact = get_contact(company, contact_id)
+    return list(
+        AIRun.objects.filter(contact=contact)
+        .prefetch_related(Prefetch('tool_calls', queryset=ToolCall.objects.order_by('id')))
+        .order_by('-id')[:AI_RUNS_LIMIT]
+    )
 
 
 def cancel_followup(company: Company, contact_id: int, followup_id: int) -> FollowUp:

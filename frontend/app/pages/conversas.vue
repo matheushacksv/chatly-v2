@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Contact, Member, Message, Paginated, QuickReply, Sticker, Template, WhatsAppAccount } from '~/types/api'
+import type { AIRun, Contact, Member, Message, Paginated, QuickReply, Sticker, Template, WhatsAppAccount } from '~/types/api'
 
 const api = useApi()
 const toast = useToast()
@@ -189,8 +189,25 @@ function onChatScroll() {
 watch(selectedId, () => {
   messages.value = []
   totalMessages.value = 0
+  aiRuns.value = []
   loadMessages()
+  loadAIRuns()
 })
+
+// ---- o que a IA fez em cada mensagem do cliente (só o dono vê) ----
+const aiRuns = ref<AIRun[]>([])
+const runsByMessage = computed(() => {
+  const map = new Map<number, AIRun[]>()
+  for (const run of [...aiRuns.value].reverse()) map.set(run.message_id, [...(map.get(run.message_id) ?? []), run])
+  return map
+})
+
+async function loadAIRuns() {
+  const contactId = selectedId.value
+  if (!isOwner.value || !contactId) return
+  const runs = await api<AIRun[]>(`/companies/${companyId.value}/contacts/${contactId}/ai-runs`)
+  if (contactId === selectedId.value) aiRuns.value = runs
+}
 
 // ---- notificações ----
 const notifPermission = ref<NotificationPermission>('denied')
@@ -207,6 +224,7 @@ const { lastEvent, openContact, openContactData } = useChatEvents()
 
 // muda a cada evento da conversa aberta: o painel "Ações da IA" recarrega
 const activityKey = ref(0)
+watch(activityKey, loadAIRuns)
 
 watch(lastEvent, (entry) => {
   if (!entry) return
@@ -214,6 +232,7 @@ watch(lastEvent, (entry) => {
   // eventos de conexão pessoal têm tabela/endpoints próprios - ignora aqui
   if (event.channel === 'personal' || event.type === 'personal_status') return
   if (event.contact_id === selectedId.value) activityKey.value++
+  if (event.type === 'ai_run') return // só a linha do tempo da IA muda: recarregada pelo activityKey
   if (event.type === 'reconnect') {
     // ficou offline: catch-up do que perdeu
     loadMessages()
@@ -943,6 +962,13 @@ const accountItems = computed(() =>
                 />
               </p>
             </div>
+          </div>
+          <div
+            v-for="run in runsByMessage.get(message.id)"
+            :key="`run-${run.id}`"
+            class="flex justify-start pl-3"
+          >
+            <AIRunCard :run="run" />
           </div>
         </template>
       </div>

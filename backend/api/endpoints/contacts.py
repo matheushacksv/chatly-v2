@@ -4,7 +4,7 @@ from ninja import Router, Status
 from ninja.pagination import paginate
 
 from apps.chats import services
-from apps.chats.schemas import QuickReplyInDTO, QuickReplyOutDTO, ContactAIActivityDTO, FollowUpOutDTO, ContactCreateDTO, ContactImportDTO, ContactImportResultDTO, ContactOutDTO, ContactFieldInDTO, ContactFieldOutDTO, ContactPatchDTO, TagInDTO, TagOutDTO
+from apps.chats.schemas import AIRunOutDTO, QuickReplyInDTO, QuickReplyOutDTO, ContactAIActivityDTO, FollowUpOutDTO, ContactCreateDTO, ContactImportDTO, ContactImportResultDTO, ContactOutDTO, ContactFieldInDTO, ContactFieldOutDTO, ContactPatchDTO, TagInDTO, TagOutDTO
 from apps.companies import services as companies_services
 
 router = Router(tags=['Contacts'])
@@ -105,6 +105,13 @@ def remove_contact_tag_endpoint(request, company_id: int, contact_id: int, tag_i
 def contact_ai_activity_endpoint(request, company_id: int, contact_id: int):
     company = companies_services.get_company(request.auth, company_id)
     return services.contact_ai_activity(company, contact_id)
+
+
+@router.get('/{company_id}/contacts/{contact_id}/ai-runs', response=list[AIRunOutDTO])
+def list_ai_runs_endpoint(request, company_id: int, contact_id: int):
+    # só o dono: mostra memória do contato, documentos e resultados das ferramentas
+    company = companies_services.get_owned_company(request.auth, company_id)
+    return services.list_ai_runs(company, contact_id)
 
 
 @router.post('/{company_id}/contacts/{contact_id}/followups/{followup_id}/cancel', response=FollowUpOutDTO)

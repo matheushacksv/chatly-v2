@@ -288,6 +288,28 @@ export interface ToolCall {
   created_at: string
 }
 
+export type AIRunStep
+  = | { type: 'audio', text: string }
+    | { type: 'image', kind: 'image' | 'sticker' }
+    | { type: 'memory', text: string }
+    | { type: 'knowledge', documents: string[], chunks: number }
+
+// o que a IA fez a partir de uma mensagem do cliente (só o dono recebe)
+export interface AIRun {
+  id: number
+  message_id: number
+  status: 'running' | 'replied' | 'skipped' | 'failed'
+  reason: string
+  model: string
+  input_tokens: number | null
+  output_tokens: number | null
+  duration_ms: number | null
+  steps: AIRunStep[]
+  replies: number
+  tool_calls: ToolCall[]
+  created_at: string
+}
+
 export interface FollowUp {
   id: number
   send_at: string

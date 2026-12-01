@@ -8,7 +8,7 @@ from django.utils import timezone
 from apps import ai
 from apps.agents import services as agents_services
 from apps.chats import ai_tools, events, services, whatsapp
-from apps.chats.models import Campaign, Contact, ContactField, FollowUp, Message
+from apps.chats.models import AIRun, Campaign, Contact, ContactField, FollowUp, Message
 from apps.companies import plans
 from apps.crm import tasks as crm_tasks
 from core.exceptions import ValidationError
@@ -27,55 +27,66 @@ def process_incoming_message(self, message_id: int, deferred: bool = False, pend
         _send_parts(self, message_id, contact, pending, deferred, handed_off)
         update_contact_memory.delay(contact.pk)
         return
+    steps: list[dict] = []  # o que entrou no contexto da IA, pro dono ver na conversa
+    run = None
     try:
         if message.message_type == 'audio' and not message.content:
             audio_bytes, audio_mime = whatsapp.download_media(account, message.media_id)
             message.content = ai.transcribe_audio(audio_bytes, audio_mime)
             message.save(update_fields=['content'])
+            steps.append({'type': 'audio', 'text': message.content})
 
         from apps.automations import services as flow_services
 
         # adiada pelo horário da IA: o fluxo já viu essa mensagem
         if not deferred and flow_services.dispatch_incoming(message):
-            return
+            return _skip(message, steps, 'Um fluxo de automação assumiu a conversa')
 
         if not plans.is_active(account.company):
-            return  # plano vencido: a mensagem fica gravada, mas a IA não responde
+            return _skip(message, steps, 'Plano da empresa vencido')  # a mensagem fica gravada, mas a IA não responde
         if not account.ai_enabled:
-            return  # IA desligada no número: só a equipe responde, sem resposta atrasada quando religar
+            # só a equipe responde, sem resposta atrasada quando religar
+            return _skip(message, steps, 'IA desligada neste número de WhatsApp')
         if contact.ai_paused and contact.ai_resume_at and contact.ai_resume_at <= timezone.now():
             services.resume_ai(contact)
         if contact.ai_paused:
-            return
+            return _skip(message, steps, 'IA pausada nesta conversa (atendimento humano)')
         if Message.objects.filter(contact=contact, direction='in', pk__gt=message.pk).exists():
-            return
+            return  # o cliente mandou outra em seguida: a resposta sai pela última, sem registro aqui
         if services.not_worth_ai(message):
-            return
+            return _skip(message, steps, 'Mensagem sem nada para responder (só pontuação ou repetida)')
         if services.ai_rate_exceeded(contact):
             ai_tools.hand_over_rate_limit(contact)
-            return
+            return _skip(message, steps, f'Mais de {services.AI_MAX_MESSAGES_PER_HOUR} respostas da IA na última hora: transferido')
         # task entregue de novo depois de responder (o retry de envio parcial vem com `pending`)
         if self.request.retries and Message.objects.filter(contact=contact, direction='out', from_human=False, pk__gt=message.pk).exists():
             return
         # esperou o horário da IA e alguém já respondeu nesse meio-tempo
         if deferred and Message.objects.filter(contact=contact, direction='out', pk__gt=message.pk).exists():
-            return
+            return _skip(message, steps, 'A equipe respondeu antes de a IA voltar')
         # agendada antes de o contato virar lead de campanha: também não sai
         if deferred and contact.ai_no_catchup:
-            return
+            return _skip(message, steps, 'Lead de campanha: sem resposta atrasada da IA')
         opens_at = agents_services.next_ai_opening(account.agent, timezone.now())
         if opens_at and contact.ai_no_catchup:
-            return  # lead de campanha fora do horário da IA: fica pra equipe, sem resposta atrasada
+            # fica pra equipe, sem resposta atrasada
+            return _skip(message, steps, 'Fora do horário da IA, e lead de campanha não recebe resposta atrasada')
         if opens_at:
             process_incoming_message.apply_async(args=(message.pk,), kwargs={'deferred': True}, eta=opens_at)
-            return
+            return _skip(message, steps, f'Fora do horário da IA: resposta agendada para {timezone.localtime(opens_at):%d/%m %H:%M}')
         history = services.build_history(contact, exclude_pk=message.pk)
         image, mime_type = None, ''
         if message.message_type in ('image', 'sticker'):
             image, mime_type = whatsapp.download_media(account, message.media_id)
+            steps.append({'type': 'image', 'kind': message.message_type})
 
-        tools, tool_state = ai_tools.build_tools(contact)
-        context = {'memory': _memory_with_fields(contact), 'tools': tools, 'variables': _prompt_variables(contact)}
+        memory = _memory_with_fields(contact)
+        if memory:
+            steps.append({'type': 'memory', 'text': memory})
+        run = _record_run(message, steps, AIRun.Status.RUNNING)
+        tools, tool_state = ai_tools.build_tools(contact, run=run)
+        trace: dict = {}
+        context = {'memory': memory, 'tools': tools, 'variables': _prompt_variables(contact), 'trace': trace}
         try:
             reply = ai.generate_reply(account.agent, history, message.content, image=image, mime_type=mime_type, **context)
         except Exception:
@@ -84,10 +95,34 @@ def process_incoming_message(self, message_id: int, deferred: bool = False, pend
             # figurinha animada pode ser recusada pelo modelo: responde só ao "[figurinha]"
             reply = ai.generate_reply(account.agent, history, message.content, **context)
         parts = [p.strip() for p in (reply.split('\n\n') if account.agent.split_messages else [reply]) if p.strip()]
+        if 'knowledge' in trace:
+            steps.append({'type': 'knowledge', **trace.pop('knowledge')})
+        _update_run(run, status=AIRun.Status.REPLIED, steps=steps, replies=len(parts), **trace)
     except Exception as exc:
+        if run is not None:
+            last = self.request.retries >= self.max_retries
+            _update_run(run, status=AIRun.Status.FAILED, reason=f'{exc}{"" if last else " (nova tentativa)"}'[:255])
         raise self.retry(exc=exc, countdown=2**self.request.retries)
     _send_parts(self, message_id, contact, parts, deferred, tool_state['handed_off'])
     update_contact_memory.delay(contact.pk)
+
+
+def _record_run(message: Message, steps: list[dict], status: str, reason: str = '') -> AIRun:
+    run = AIRun.objects.create(contact=message.contact, message=message, status=status, reason=reason, steps=steps)
+    events.publish(message.contact.account.company_id, {'type': 'ai_run', 'contact_id': message.contact_id})
+    return run
+
+
+def _update_run(run: AIRun, **fields) -> None:
+    for name, value in fields.items():
+        setattr(run, name, value)
+    run.save(update_fields=list(fields))
+    events.publish(run.contact.account.company_id, {'type': 'ai_run', 'contact_id': run.contact_id})
+
+
+def _skip(message: Message, steps: list[dict], reason: str) -> None:
+    """A IA não respondeu: o dono vê o motivo na conversa."""
+    _record_run(message, steps, AIRun.Status.SKIPPED, reason)
 
 
 def _send_parts(task, message_id: int, contact: Contact, parts: list[str], deferred: bool, handed_off: bool) -> None:
