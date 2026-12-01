@@ -1,8 +1,10 @@
+import logging
 from datetime import timedelta
 from pathlib import Path
 
 import sentry_sdk
 from decouple import Csv, config
+from sentry_sdk.integrations.logging import LoggingIntegration
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -228,6 +230,8 @@ TRIAL_DAYS = config('TRIAL_DAYS', default=14, cast=int)
 # variáveis locais (mensagens, chaves de API), parâmetros de SQL nem prompt/resposta da IA.
 sentry_sdk.init(
     traces_sample_rate=0.1,
+    # warning em diante vira log no Sentry, logger.error/exception vira issue; info de lib (httpx, celery) fica de fora
+    integrations=[LoggingIntegration(level=logging.WARNING, event_level=logging.ERROR)],
     data_collection={
         'user_info': False,
         'http_bodies': [],
