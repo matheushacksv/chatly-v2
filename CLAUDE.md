@@ -43,6 +43,8 @@ Settings lidos do `.env` via `python-decouple`. **`config(...)` sem default queb
 
 Obrigatórias: `SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS` (CSV), `POSTGRES_*`, `FIELD_ENCRYPTION_KEY`, `REDIS_URL`, `CELERY_BROKER_URL`, `MINIO_*` (`MINIO_ENDPOINT_URL` interno, `MINIO_PUBLIC_URL` onde o navegador chega, bucket `media`) e `OPENWA_API_URL` / `OPENWA_API_KEY` (em prod também semeia a chave do OpenWA via `API_MASTER_KEY`, mín. 32 caracteres) / `OPENWA_WEBHOOK_SECRET` (HMAC do webhook) / `OPENWA_WEBHOOK_URL` (URL interna, `http://api:8000/api/personal/webhook`).
 
+Opcionais: `SENTRY_DSN` (vazio = Sentry desligado) e `SENTRY_ENVIRONMENT` (`chatly`, `seabra`...); o release vem sozinho do `IMAGE_TAG` do deploy.
+
 ## Arquitetura
 
 Separação em camadas que todo código novo deve seguir:

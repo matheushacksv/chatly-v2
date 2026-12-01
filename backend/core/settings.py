@@ -1,6 +1,7 @@
 from datetime import timedelta
 from pathlib import Path
 
+import sentry_sdk
 from decouple import Csv, config
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -221,3 +222,18 @@ OPENWA_JID_SUFFIX = config('OPENWA_JID_SUFFIX', default='@s.whatsapp.net')
 # cobrança por plano; desligada por padrão (servidor do cliente fica de fora), liga só no chatly
 BILLING_ENABLED = config('BILLING_ENABLED', default=False, cast=bool)
 TRIAL_DAYS = config('TRIAL_DAYS', default=14, cast=int)
+
+# Sentry: o SDK lê SENTRY_DSN, SENTRY_ENVIRONMENT e SENTRY_RELEASE do ambiente; sem DSN não envia nada (dev, testes).
+# Django, Celery, Redis e httpx entram sozinhos. Conversa de cliente não sai daqui: nada de corpo de requisição,
+# variáveis locais (mensagens, chaves de API), parâmetros de SQL nem prompt/resposta da IA.
+sentry_sdk.init(
+    traces_sample_rate=0.1,
+    data_collection={
+        'user_info': False,
+        'http_bodies': [],
+        'stack_frame_variables': False,
+        'database_query_data': False,
+        'queues': False,
+        'gen_ai': {'inputs': False, 'outputs': False},
+    },
+)

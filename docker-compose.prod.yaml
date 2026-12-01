@@ -28,6 +28,8 @@ services:
     restart: unless-stopped
     mem_limit: 1g
     env_file: .env
+    environment:
+      SENTRY_RELEASE: ${IMAGE_TAG:-}  # erro no Sentry aponta o deploy que trouxe
     healthcheck:
       # Host 'api' porque o ALLOWED_HOSTS de prod não tem localhost
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen(u.Request('http://localhost:8000/api/docs', headers={'Host': 'api'}), timeout=5)"]
@@ -49,6 +51,8 @@ services:
     mem_limit: 1g
     command: celery -A core worker -B -s /tmp/celerybeat-schedule --loglevel=info --concurrency 2
     env_file: .env
+    environment:
+      SENTRY_RELEASE: ${IMAGE_TAG:-}
     # a api roda as migrations no start: worker só sobe com o schema no lugar
     depends_on:
       api:
