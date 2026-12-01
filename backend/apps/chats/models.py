@@ -71,6 +71,9 @@ class Contact(models.Model):
     pipedrive_person_id = models.IntegerField(null=True, blank=True)
     # até onde a conversa da IA fora do horário já virou nota no Pipedrive
     crm_noted_at = models.DateTimeField(null=True, blank=True)
+    # a anotação única que a IA mantém no Pipedrive (anotar_crm) e o negócio em que ela está (null = na pessoa)
+    pipedrive_note_id = models.IntegerField(null=True, blank=True)
+    pipedrive_note_deal_id = models.IntegerField(null=True, blank=True)
     tags = models.ManyToManyField(Tag, blank=True, related_name='contacts')
     custom_fields = models.JSONField(default=dict, blank=True)  # {ContactField.key: valor}
     created_at = models.DateTimeField(auto_now_add=True)

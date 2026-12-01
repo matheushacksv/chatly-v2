@@ -211,7 +211,6 @@ def build_tools(contact: Contact, agent=None) -> tuple[list, dict]:
 
 
 def _pipedrive_tools(contact: Contact, company_id: int) -> list:
-    from apps.crm import pipedrive
     from apps.crm import services as crm_services
     from apps.crm.models import PipedriveAccount
 
@@ -234,11 +233,11 @@ def _pipedrive_tools(contact: Contact, company_id: int) -> list:
             return _log(contact, 'criar_negocio', {'titulo': titulo}, f'Falha ao criar negócio: {exc}', ok=False)
 
     def anotar_crm(anotacao: str) -> str:
-        """Salva uma anotação sobre este cliente no CRM. Use para registrar fatos importantes para a equipe de vendas:
-        orçamento, objeções, quem decide e etc"""
+        """Salva a anotação deste cliente no CRM, para a equipe de vendas: orçamento, objeções, quem decide e etc.
+        Existe uma única anotação por cliente: cada chamada substitui a anterior, então escreva sempre o resumo
+        completo, não só a novidade."""
         try:
-            person_id = crm_services.find_or_create_person(pd, contact)
-            pipedrive.create_note(pd.api_key, anotacao, person_id=person_id)
+            crm_services.save_ai_note(pd, contact, anotacao)
             return _log(contact, 'anotar_crm', {'anotacao': anotacao}, 'Anotação salva no CRM')
         except Exception as exc:
             return _log(contact, 'anotar_crm', {'anotacao': anotacao}, f'Falha ao anotar no CRM: {exc}', ok=False)

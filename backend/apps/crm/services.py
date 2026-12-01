@@ -516,6 +516,26 @@ def find_or_create_person(pd: PipedriveAccount, contact: Contact) -> int:
     return person_id
 
 
+def save_ai_note(pd: PipedriveAccount, contact: Contact, content: str) -> None:
+    """A IA mantém uma única anotação por negócio: chamada nova reescreve a nota em vez de criar outra.
+    Sem negócio aberto, a nota fica na pessoa; quando surgir um negócio, ele ganha a nota dele."""
+    person_id = find_or_create_person(pd, contact)
+    deals = pipedrive.list_open_deals(pd.api_key, person_id)
+    deal_id = deals[0]['id'] if deals else None
+    if contact.pipedrive_note_id and contact.pipedrive_note_deal_id == deal_id:
+        try:
+            note = pipedrive.update_note(pd.api_key, contact.pipedrive_note_id, content)
+            if note.get('active_flag', True):
+                return
+        except NotFound:
+            pass  # a equipe apagou a nota: cria outra
+    # ponytail: duas chamadas simultâneas do mesmo contato podem criar duas notas; lock por contato se acontecer
+    target = {'deal_id': deal_id} if deal_id else {'person_id': person_id}
+    note = pipedrive.create_note(pd.api_key, content, pin=True, **target)
+    contact.pipedrive_note_id, contact.pipedrive_note_deal_id = note['id'], deal_id
+    contact.save(update_fields=['pipedrive_note_id', 'pipedrive_note_deal_id'])
+
+
 def note_ai_conversation(contact_id: int):
     """Conversa que a IA atendeu (fora do expediente) parada há 30 min: vira nota no Pipedrive,
     na pessoa e no negócio aberto dela. Devolve quando olhar de novo se a conversa ainda não parou."""

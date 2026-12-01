@@ -4245,12 +4245,13 @@ class PipedriveToolsTests(BaseChatsTestCase):
         self.contact.refresh_from_db()
         self.assertEqual(self.contact.pipedrive_person_id, 88)
 
-    @patch('apps.crm.pipedrive.create_note')
+    @patch('apps.crm.pipedrive.list_open_deals', return_value=[])
+    @patch('apps.crm.pipedrive.create_note', return_value={'id': 900})
     @patch('apps.crm.pipedrive.create_person')
     @patch('apps.crm.pipedrive.search_persons')
     @patch('apps.chats.whatsapp.send_text')
     @patch('apps.ai.generate_reply')
-    def test_anotar_crm_creates_person_and_note(self, mock_generate, mock_send, mock_search, mock_create_person, mock_note):
+    def test_anotar_crm_without_deal_notes_on_person(self, mock_generate, mock_send, mock_search, mock_create_person, mock_note, _mock_open):
         PipedriveAccount.objects.create(company=self.company, api_key='pd-key')
         mock_search.return_value = []
         mock_create_person.return_value = {'id': 51}
@@ -4259,9 +4260,63 @@ class PipedriveToolsTests(BaseChatsTestCase):
         result = tools[3]('Orçamento de 5 mil')
 
         self.assertEqual(result, 'Anotação salva no CRM')
-        mock_note.assert_called_once_with('pd-key', 'Orçamento de 5 mil', person_id=51)
+        mock_note.assert_called_once_with('pd-key', 'Orçamento de 5 mil', pin=True, person_id=51)
         self.contact.refresh_from_db()
         self.assertEqual(self.contact.pipedrive_person_id, 51)
+        self.assertEqual((self.contact.pipedrive_note_id, self.contact.pipedrive_note_deal_id), (900, None))
+
+    @patch('apps.crm.pipedrive.update_note', return_value={'id': 900, 'active_flag': True})
+    @patch('apps.crm.pipedrive.list_open_deals', return_value=[{'id': 24888}])
+    @patch('apps.crm.pipedrive.create_note', return_value={'id': 900})
+    @patch('apps.crm.pipedrive.search_persons', return_value=[{'id': 51}])
+    @patch('apps.chats.whatsapp.send_text')
+    @patch('apps.ai.generate_reply')
+    def test_anotar_crm_keeps_single_note_on_deal(self, mock_generate, mock_send, _mock_search, mock_note, _mock_open, mock_update):
+        PipedriveAccount.objects.create(company=self.company, api_key='pd-key')
+        tools = self._run_task_and_get_tools(mock_generate, mock_send)
+
+        tools[3]('Prefere tarde')
+        tools[3]('Prefere terça à tarde')
+
+        # a primeira cria no negócio (só nele, fixada); a segunda reescreve a mesma nota
+        mock_note.assert_called_once_with('pd-key', 'Prefere tarde', pin=True, deal_id=24888)
+        mock_update.assert_called_once_with('pd-key', 900, 'Prefere terça à tarde')
+
+    @patch('apps.crm.pipedrive.update_note')
+    @patch('apps.crm.pipedrive.list_open_deals', return_value=[{'id': 30}])
+    @patch('apps.crm.pipedrive.create_note', return_value={'id': 901})
+    @patch('apps.crm.pipedrive.search_persons', return_value=[{'id': 51}])
+    @patch('apps.chats.whatsapp.send_text')
+    @patch('apps.ai.generate_reply')
+    def test_anotar_crm_new_deal_gets_its_own_note(self, mock_generate, mock_send, _mock_search, mock_note, _mock_open, mock_update):
+        PipedriveAccount.objects.create(company=self.company, api_key='pd-key')
+        Contact.objects.filter(pk=self.contact.pk).update(pipedrive_note_id=900, pipedrive_note_deal_id=20)
+        tools = self._run_task_and_get_tools(mock_generate, mock_send)
+
+        tools[3]('Resumo do negócio novo')
+
+        mock_update.assert_not_called()  # a nota do negócio antigo não é sobrescrita
+        mock_note.assert_called_once_with('pd-key', 'Resumo do negócio novo', pin=True, deal_id=30)
+        self.contact.refresh_from_db()
+        self.assertEqual((self.contact.pipedrive_note_id, self.contact.pipedrive_note_deal_id), (901, 30))
+
+    @patch('apps.crm.pipedrive.update_note', side_effect=NotFound('not found on Pipedrive'))
+    @patch('apps.crm.pipedrive.list_open_deals', return_value=[{'id': 20}])
+    @patch('apps.crm.pipedrive.create_note', return_value={'id': 902})
+    @patch('apps.crm.pipedrive.search_persons', return_value=[{'id': 51}])
+    @patch('apps.chats.whatsapp.send_text')
+    @patch('apps.ai.generate_reply')
+    def test_anotar_crm_recreates_note_deleted_by_team(self, mock_generate, mock_send, _mock_search, mock_note, _mock_open, _mock_update):
+        PipedriveAccount.objects.create(company=self.company, api_key='pd-key')
+        Contact.objects.filter(pk=self.contact.pk).update(pipedrive_note_id=900, pipedrive_note_deal_id=20)
+        tools = self._run_task_and_get_tools(mock_generate, mock_send)
+
+        result = tools[3]('Resumo')
+
+        self.assertEqual(result, 'Anotação salva no CRM')
+        mock_note.assert_called_once_with('pd-key', 'Resumo', pin=True, deal_id=20)
+        self.contact.refresh_from_db()
+        self.assertEqual(self.contact.pipedrive_note_id, 902)
 
     @patch('apps.crm.pipedrive.search_persons')
     @patch('apps.chats.whatsapp.send_text')

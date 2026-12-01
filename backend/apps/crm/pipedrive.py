@@ -148,6 +148,10 @@ def create_note(api_key: str, content: str, *, deal_id: int | None = None, perso
     return _req(api_key, 'POST', f'{V1_URL}/notes', json=payload)['data']
 
 
+def update_note(api_key: str, note_id: int, content: str) -> dict:
+    return _req(api_key, 'PUT', f'{V1_URL}/notes/{note_id}', json={'content': content})['data']
+
+
 def list_open_activities(api_key: str, deal_id: int) -> list[dict]:
     body = _req(api_key, 'GET', f'{V1_URL}/deals/{deal_id}/activities', params={'done': 0, 'limit': 20})
     return body.get('data') or []
