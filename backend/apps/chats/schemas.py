@@ -103,6 +103,7 @@ class ManualMessageDTO(Schema):
 class MessageOutDTO(ModelSchema):
     media_url: str | None = None
     sticker_saved: bool = False
+    ai_run_id: int | None = None
 
     class Meta:
         model = Message

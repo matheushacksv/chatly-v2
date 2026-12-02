@@ -119,6 +119,8 @@ class Message(models.Model):
     # categoria em que a Meta cobrou a mensagem (marketing, utility...), vinda do webhook de status; vazio = não cobrada
     billable_category = models.CharField(max_length=20, blank=True, default='')
     campaign = models.ForeignKey('Campaign', on_delete=models.SET_NULL, null=True, blank=True, related_name='messages')
+    # resposta da IA: a execução que a gerou (o cliente pode escrever no meio e intercalar as respostas)
+    ai_run = models.ForeignKey('AIRun', on_delete=models.SET_NULL, null=True, blank=True, related_name='sent_messages')
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

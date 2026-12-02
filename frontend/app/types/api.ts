@@ -90,6 +90,7 @@ export interface Message {
   media_url: string | null
   sticker_saved: boolean
   wa_message_id: string | null
+  ai_run_id: number | null // resposta da IA: a execução que a gerou
   from_human: boolean
   status: 'sent' | 'delivered' | 'read' | 'failed' | string
   error_detail: string // motivo da falha devolvido pela Meta

@@ -202,6 +202,18 @@ const runsByMessage = computed(() => {
   return map
 })
 
+const runById = computed(() => new Map(aiRuns.value.map(run => [run.id, run])))
+
+// resposta da IA que saiu depois de outra mensagem do cliente: diz a qual mensagem ela responde
+function replyToTime(i: number) {
+  const run = runById.value.get(messages.value[i]?.ai_run_id ?? -1)
+  if (!run) return null
+  const previousIn = messages.value.slice(0, i).findLast(m => m.direction === 'in')
+  if (!previousIn || previousIn.id === run.message_id) return null
+  const trigger = messages.value.find(m => m.id === run.message_id)
+  return trigger ? time(trigger.created_at) : null
+}
+
 async function loadAIRuns() {
   const contactId = selectedId.value
   if (!isOwner.value || !contactId) return
@@ -922,6 +934,12 @@ const accountItems = computed(() =>
               >
                 <UIcon :name="message.from_human ? 'i-lucide-headset' : 'i-lucide-sparkles'" class="size-3" />
                 {{ message.from_human ? 'Atendente' : 'IA' }}
+                <span
+                  v-if="replyToTime(i)"
+                  class="font-normal text-muted"
+                >
+                  · responde à mensagem das {{ replyToTime(i) }}
+                </span>
               </p>
               <ChatMedia
                 v-if="message.message_type !== 'text'"

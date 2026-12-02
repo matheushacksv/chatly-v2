@@ -1062,7 +1062,8 @@ def update_message_status(wa_message_id: str, status: str, error_detail: str = '
 
 
 def record_outgoing_message(
-    contact: Contact, wa_message_id: str, content: str, from_human=False, message_type='text', media_file=None, campaign=None
+    contact: Contact, wa_message_id: str, content: str, from_human=False, message_type='text', media_file=None, campaign=None,
+    ai_run_id: int | None = None,
 ) -> Message:
     message = Message.objects.create(
         contact=contact,
@@ -1074,6 +1075,7 @@ def record_outgoing_message(
         message_type=message_type,
         media_file=media_file,
         campaign=campaign,
+        ai_run_id=ai_run_id,
     )
     events.publish(contact.account.company_id, {'type': 'message', 'contact_id': contact.pk})
     return message

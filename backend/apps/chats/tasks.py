@@ -15,7 +15,9 @@ from core.exceptions import ValidationError
 
 
 @shared_task(bind=True, max_retries=3)
-def process_incoming_message(self, message_id: int, deferred: bool = False, pending: list[str] | None = None, handed_off: bool = False):
+def process_incoming_message(
+    self, message_id: int, deferred: bool = False, pending: list[str] | None = None, handed_off: bool = False, run_id: int | None = None
+):
     message = Message.objects.select_related('contact__account__agent__credential', 'contact__account__company').filter(pk=message_id).first()
     if message is None:
         return
@@ -24,7 +26,7 @@ def process_incoming_message(self, message_id: int, deferred: bool = False, pend
     ai.trace_contact(contact)
     if pending:
         # retry de envio parcial: termina a resposta que já começou a sair, sem gerar outra
-        _send_parts(self, message_id, contact, pending, deferred, handed_off)
+        _send_parts(self, message_id, contact, pending, deferred, handed_off, run_id)
         update_contact_memory.delay(contact.pk)
         return
     steps: list[dict] = []  # o que entrou no contexto da IA, pro dono ver na conversa
@@ -103,7 +105,7 @@ def process_incoming_message(self, message_id: int, deferred: bool = False, pend
             last = self.request.retries >= self.max_retries
             _update_run(run, status=AIRun.Status.FAILED, reason=f'{exc}{"" if last else " (nova tentativa)"}'[:255])
         raise self.retry(exc=exc, countdown=2**self.request.retries)
-    _send_parts(self, message_id, contact, parts, deferred, tool_state['handed_off'])
+    _send_parts(self, message_id, contact, parts, deferred, tool_state['handed_off'], run.pk)
     update_contact_memory.delay(contact.pk)
 
 
@@ -125,7 +127,7 @@ def _skip(message: Message, steps: list[dict], reason: str) -> None:
     _record_run(message, steps, AIRun.Status.SKIPPED, reason)
 
 
-def _send_parts(task, message_id: int, contact: Contact, parts: list[str], deferred: bool, handed_off: bool) -> None:
+def _send_parts(task, message_id: int, contact: Contact, parts: list[str], deferred: bool, handed_off: bool, run_id: int | None) -> None:
     for i, part in enumerate(parts):
         if i:
             time.sleep(min(1 + len(part) / 25, 5))
@@ -138,9 +140,9 @@ def _send_parts(task, message_id: int, contact: Contact, parts: list[str], defer
             wamid = whatsapp.send_text(contact.account, contact.wa_id, part)
         except Exception as exc:
             # o retry leva só o que falta: o que já saiu não repete e o resto não se perde
-            pending = {'deferred': deferred, 'pending': parts[i:], 'handed_off': handed_off}
+            pending = {'deferred': deferred, 'pending': parts[i:], 'handed_off': handed_off, 'run_id': run_id}
             raise task.retry(exc=exc, countdown=2**task.request.retries, args=(message_id,), kwargs=pending)
-        services.record_outgoing_message(contact, wamid, part)
+        services.record_outgoing_message(contact, wamid, part, ai_run_id=run_id)
     # a IA respondeu: o lead de campanha volta ao normal
     Contact.objects.filter(pk=contact.pk, ai_no_catchup=True).update(ai_no_catchup=False)
     if contact.account.agent.ai_schedule:

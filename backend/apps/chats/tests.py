@@ -2506,10 +2506,14 @@ class ProcessIncomingMessageTests(BaseChatsTestCase):
             with self.assertRaises(RuntimeError):
                 tasks.process_incoming_message(incoming.pk)
 
+        run = AIRun.objects.get(message=incoming)
         self.assertEqual(mock_retry.call_args.kwargs['args'], (incoming.pk,))
         self.assertEqual(
-            mock_retry.call_args.kwargs['kwargs'], {'deferred': False, 'pending': ['Parte dois', 'Parte três'], 'handed_off': False},
+            mock_retry.call_args.kwargs['kwargs'],
+            {'deferred': False, 'pending': ['Parte dois', 'Parte três'], 'handed_off': False, 'run_id': run.pk},
         )
+        # o que já saiu fica ligado à execução; o retry leva o id pra ligar o resto
+        self.assertEqual(Message.objects.get(wa_message_id='wamid.p1').ai_run_id, run.pk)
 
     @patch('apps.chats.tasks.time.sleep')
     @patch('apps.chats.whatsapp.send_text')
@@ -2518,11 +2522,13 @@ class ProcessIncomingMessageTests(BaseChatsTestCase):
         mock_send.side_effect = ['wamid.p2', 'wamid.p3']
         incoming = Message.objects.get(wa_message_id='wamid.1')
 
-        tasks.process_incoming_message(incoming.pk, pending=['Parte dois', 'Parte três'])
+        run = AIRun.objects.create(contact=self.contact, message=incoming, status=AIRun.Status.REPLIED, replies=3)
+
+        tasks.process_incoming_message(incoming.pk, pending=['Parte dois', 'Parte três'], run_id=run.pk)
 
         mock_generate.assert_not_called()
         self.assertEqual([c.args[2] for c in mock_send.call_args_list], ['Parte dois', 'Parte três'])
-        self.assertTrue(Message.objects.filter(wa_message_id='wamid.p3', content='Parte três').exists())
+        self.assertTrue(Message.objects.filter(wa_message_id='wamid.p3', content='Parte três', ai_run=run).exists())
         self.mock_memory_enqueue.assert_called_once_with(self.contact.pk)
 
     @patch('apps.chats.whatsapp.send_text')
@@ -5148,6 +5154,7 @@ class AIRunTests(BaseChatsTestCase):
         self.assertEqual(run.steps[1]['documents'], ['FAQ'])
         self.assertEqual((run.model, run.input_tokens, run.output_tokens, run.duration_ms, run.replies), ('claude-x', 900, 40, 1200, 1))
         self.assertEqual([c.name for c in run.tool_calls.all()], ['transferir_para_atendente'])
+        self.assertEqual(list(run.sent_messages.values_list('content', flat=True)), ['Vou chamar alguém.'])
 
     @patch('apps.ai.generate_reply')
     def test_paused_conversation_records_why_ai_did_not_reply(self, mock_generate, _mock_pub):
