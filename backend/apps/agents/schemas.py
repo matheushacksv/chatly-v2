@@ -65,9 +65,15 @@ class AgentPatchDTO(Schema):
 
 
 class DocumentOutDTO(ModelSchema):
+    has_file: bool
+
     class Meta:
         model = Document
         fields = ['id', 'name', 'status', 'created_at']
+
+    @staticmethod
+    def resolve_has_file(obj) -> bool:
+        return bool(obj.file)
 
 
 class AgentFileOutDTO(ModelSchema):

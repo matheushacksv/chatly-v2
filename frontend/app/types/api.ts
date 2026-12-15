@@ -324,6 +324,7 @@ export interface AgentDocument {
   id: number
   name: string
   status: 'processing' | 'ready' | 'failed'
+  has_file: boolean
   created_at: string
 }
 

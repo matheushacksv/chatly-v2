@@ -1,4 +1,5 @@
 import json
+import mimetypes
 import re
 from datetime import datetime, time, timedelta
 from io import BytesIO
@@ -210,7 +211,8 @@ def create_document(company: Company, agent_id: int, file: UploadedFile) -> Docu
     if not content.strip():
         raise ValidationError('no extractable text in file')
 
-    document = Document.objects.create(agent=agent, name=name, content=content)
+    file.seek(0)
+    document = Document.objects.create(agent=agent, name=name, content=content, file=file)
 
     from apps.agents.tasks import process_document
 
@@ -232,9 +234,23 @@ def list_documents(company, agent_id: int) -> QuerySet[Document]:
     return Document.objects.filter(agent=agent)
 
 
+def download_document(company: Company, agent_id: int, document_id: int) -> tuple[bytes, str, str]:
+    """(conteúdo, nome, content-type). Documento antigo não guardou o original: devolve o texto extraído."""
+    document = get_document(company, agent_id, document_id)
+    if document.file:
+        with document.file.open('rb') as f:
+            data = f.read()
+        return data, document.name, mimetypes.guess_type(document.name)[0] or 'application/octet-stream'
+    stem, dot, ext = document.name.rpartition('.')
+    name = document.name if ext.lower() in ('txt', 'md') else f'{stem if dot else document.name}.txt'
+    return document.content.encode(), name, 'text/plain; charset=utf-8'
+
+
 def delete_document(company, agent_id: int, document_id: int) -> None:
     document = get_document(company, agent_id, document_id)
     document.delete()
+    if document.file:
+        document.file.delete(save=False)
 
 
 # * ------ Ferramentas personalizadas (HTTP) ------

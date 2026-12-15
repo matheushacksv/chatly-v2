@@ -620,6 +620,33 @@ class DocumentEndpointTests(BaseAgentsTestCase):
         response = self.client.get(self.url(self.agent.pk, document.pk), headers=self.auth)
         self.assertEqual(response.status_code, 404)
 
+    # download
+
+    def download_url(self, agent_id: int, document_id: int) -> str:
+        return f'{self.url(agent_id, document_id)}/download'
+
+    def test_download_returns_original_file(self):
+        self.upload(self.agent.pk, 'faq.md', '# Horário\n\n9h às 18h.'.encode())
+        document = Document.objects.get(agent=self.agent)
+        self.assertTrue(document.file)
+        response = self.client.get(self.download_url(self.agent.pk, document.pk), headers=self.auth)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, '# Horário\n\n9h às 18h.'.encode())
+        self.assertIn("filename*=UTF-8''faq.md", response['Content-Disposition'])
+
+    def test_download_legacy_pdf_without_file_returns_extracted_text(self):
+        document = Document.objects.create(agent=self.agent, name='catalogo.pdf', content='texto extraído')
+        response = self.client.get(self.download_url(self.agent.pk, document.pk), headers=self.auth)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, 'texto extraído'.encode())
+        self.assertTrue(response['Content-Type'].startswith('text/plain'))
+        self.assertIn("filename*=UTF-8''catalogo.txt", response['Content-Disposition'])
+
+    def test_download_foreign_document_returns_404(self):
+        document = Document.objects.create(agent=self.other_agent, name='alheio.txt', content='abc')
+        response = self.client.get(self.download_url(self.agent.pk, document.pk), headers=self.auth)
+        self.assertEqual(response.status_code, 404)
+
     # delete
 
     def test_delete_document_removes_chunks(self):

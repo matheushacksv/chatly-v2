@@ -1,3 +1,6 @@
+from urllib.parse import quote
+
+from django.http import HttpResponse
 from ninja import File, Form, Router, Status, UploadedFile
 
 from apps.agents import services
@@ -17,6 +20,15 @@ def upload_document_endpoint(request, company_id: int, agent_id: int, file: File
 def get_document_endpoint(request, company_id: int, agent_id: int, document_id: int):
     company = companies_services.get_company(request.auth, company_id)
     return services.get_document(company, agent_id, document_id)
+
+
+@router.get('/{company_id}/agents/{agent_id}/documents/{document_id}/download')
+def download_document_endpoint(request, company_id: int, agent_id: int, document_id: int):
+    company = companies_services.get_company(request.auth, company_id)
+    data, name, content_type = services.download_document(company, agent_id, document_id)
+    response = HttpResponse(data, content_type=content_type)
+    response['Content-Disposition'] = f"attachment; filename*=UTF-8''{quote(name)}"
+    return response
 
 
 @router.get('/{company_id}/agents/{agent_id}/documents', response=list[DocumentOutDTO])

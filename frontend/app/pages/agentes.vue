@@ -402,6 +402,29 @@ async function removeDocument(doc: AgentDocument) {
   }
 }
 
+const downloading = ref<number | null>(null)
+
+// passa pela API (JWT); documento antigo não guardou o original e vem como o texto extraído
+async function downloadDocument(doc: AgentDocument) {
+  if (!editing.value) return
+  downloading.value = doc.id
+  try {
+    const blob = await api<Blob>(
+      `/companies/${companyId.value}/agents/${editing.value.id}/documents/${doc.id}/download`,
+      { responseType: 'blob' } as never
+    )
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(blob)
+    link.download = doc.has_file ? doc.name : doc.name.replace(/\.pdf$/i, '.txt')
+    link.click()
+    URL.revokeObjectURL(link.href)
+  } catch (error) {
+    toast.add({ title: apiErrorDetail(error, 'Falha ao baixar'), color: 'error' })
+  } finally {
+    downloading.value = null
+  }
+}
+
 // enquanto o slideover está aberto com doc processando, re-busca até estabilizar
 const docPoll = setInterval(() => {
   if (open.value && editing.value && documents.value.some(d => d.status === 'processing')) {
@@ -762,6 +785,16 @@ const statusBadge: Record<AgentDocument['status'], { label: string, color: 'warn
               >
                 {{ statusBadge[doc.status].label }}
               </UBadge>
+              <UTooltip :text="doc.has_file ? 'Baixar' : 'Baixar texto extraído'">
+                <UButton
+                  icon="i-lucide-download"
+                  variant="ghost"
+                  color="neutral"
+                  size="xs"
+                  :loading="downloading === doc.id"
+                  @click="downloadDocument(doc)"
+                />
+              </UTooltip>
               <UButton icon="i-lucide-x" variant="ghost" color="error" size="xs" @click="removeDocument(doc)" />
             </div>
           </div>

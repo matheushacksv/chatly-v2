@@ -80,6 +80,10 @@ class AgentTool(models.Model):
         return self.name
 
 
+def document_file_path(instance, filename):
+    return f'documents/{uuid4().hex}/{filename}'
+
+
 class Document(models.Model):
     class Status(models.TextChoices):
         PROCESSING = 'processing', 'Processing'
@@ -89,6 +93,7 @@ class Document(models.Model):
     agent = models.ForeignKey(Agent, on_delete=models.CASCADE, related_name='documents')
     name = models.CharField(max_length=255)
     content = models.TextField()
+    file = models.FileField(upload_to=document_file_path, blank=True)  # original enviado; vazio nos documentos antigos
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PROCESSING)
     created_at = models.DateTimeField(auto_now_add=True)
 
