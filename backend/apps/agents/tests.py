@@ -533,8 +533,19 @@ class LeakedToolArgsTests(TestCase):
         reply = 'Combinado, amanhã eu te chamo.\n\n```json\n{"data_hora": "2026-12-01T09:00"}\n```'
         self.assertEqual(ai._drop_leaked_tool_args(reply), 'Combinado, amanhã eu te chamo.')
 
+    def test_drops_paragraph_with_leaked_tool_call_format(self):
+        leaked = (
+            '{"data_hora":"2026-12-18T09:00","mensagem":"Retomando"} to=functions.agendar_retomada  大发快三 '
+            'to=functions.anotar_crm  _json\n{"anotacao":"Cliente: Samir."} to=multi_tool_use.parallel  '
+            'erialization error: Error("key must be a string", line: 1, column: 2)Mandei a proposta aqui acima.'
+        )
+        reply = f'{leaked}\n\nCombinado, te chamo amanhã para retomar isso.'
+        self.assertEqual(ai._drop_leaked_tool_args(reply), 'Combinado, te chamo amanhã para retomar isso.')
+        self.assertEqual(ai._drop_leaked_tool_args(leaked), '')
+        self.assertEqual(ai._drop_leaked_tool_args('Oi\n\n<|channel|>commentary <|message|>{}'), 'Oi')
+
     def test_keeps_normal_reply(self):
-        for reply in ('Olá! Tudo bem?', 'Use {nome} no campo', '```\nnão é json\n```'):
+        for reply in ('Olá! Tudo bem?', 'Primeiro\n\nSegundo', 'Fale com a equipe to=vendas', 'Use {nome} no campo', '```\nnão é json\n```'):
             self.assertEqual(ai._drop_leaked_tool_args(reply), reply)
 
 

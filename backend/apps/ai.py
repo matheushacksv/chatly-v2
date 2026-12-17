@@ -40,6 +40,8 @@ SUMMARY_PROMPT = (
     '(nada de "não informou" ou "sem objeções"), não repita a mesma informação em duas linhas e não use markdown.'
 )
 FENCE_RE = re.compile(r'```(?:json)?\s*(.*?)```', re.S)
+# formato interno de chamada de ferramenta do gpt vazando no texto: "to=functions.anotar_crm", "<|call|>"
+LEAK_RE = re.compile(r'to=(?:functions|multi_tool_use)\.\w+|<\|(?:start|end|channel|message|call|constrain|return)\|>')
 VAR_RE = re.compile(r'\{\{\s*(\w+)\s*\}\}')
 WEEKDAYS = ('segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado', 'domingo')
 
@@ -81,7 +83,9 @@ def _is_json_object(text: str) -> bool:
 
 def _drop_leaked_tool_args(reply: str) -> str:
     """O gpt às vezes escreve os argumentos da ferramenta como texto (```json {...}```) em vez de chamá-la;
-    isso nunca é resposta para o cliente."""
+    isso nunca é resposta para o cliente. Também vaza o formato interno da chamada ("to=functions.x" com lixo
+    em volta): o parágrafo inteiro sai, porque não dá para separar o texto bom do lixo com segurança."""
+    reply = '\n\n'.join(p for p in re.split(r'\n\s*\n', reply) if not LEAK_RE.search(p))
     reply = FENCE_RE.sub(lambda m: '' if _is_json_object(m.group(1)) else m.group(0), reply).strip()
     return '' if _is_json_object(reply) else reply
 
