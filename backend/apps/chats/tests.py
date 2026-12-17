@@ -2120,7 +2120,39 @@ class GenerateReplyTests(BaseChatsTestCase):
             company=self.company, name='GPT', prompt='...', credential=credential, model='gpt-5.2'
         )
         ai.generate_reply(agent, [], 'Oi')
-        mock_openai.assert_called_once_with(id='gpt-5.2', api_key='sk-openai')
+        mock_openai.assert_called_once_with(id='gpt-5.2', api_key='sk-openai', parallel_tool_calls=False)
+
+    @patch('apps.ai.sentry_sdk.capture_message')
+    @patch('apps.ai.Claude')
+    @patch('apps.ai.AgnoAgent')
+    def test_generate_reply_rewrites_reply_with_leaked_tool_call(self, mock_agent_cls, mock_claude, mock_capture):
+        leaked = MagicMock(content='{"data_hora":"x"} to=functions.agendar_retomada 大发快三 Mandei acima.', tools=[
+            MagicMock(tool_name='agendar_retomada', tool_call_error=False, result='Retomada agendada para 18/12/2026 09:00'),
+            MagicMock(tool_name='anotar_crm', tool_call_error=True, result='erro'),
+        ], status='completed', metrics=MagicMock(input_tokens=100, output_tokens=10))
+        clean = MagicMock(content='Mandei a proposta acima. Te chamo amanhã.', tools=[], status='completed',
+                          metrics=MagicMock(input_tokens=50, output_tokens=5))
+        mock_agent_cls.return_value.run.side_effect = [leaked, clean]
+        trace: dict = {}
+
+        reply = ai.generate_reply(self.agent, [], 'me envia', tools=[lambda: None], trace=trace)
+
+        self.assertEqual(reply, 'Mandei a proposta acima. Te chamo amanhã.')
+        first, second = mock_agent_cls.call_args_list
+        self.assertIsNotNone(first.kwargs['tools'])
+        self.assertNotIn('tools', second.kwargs)  # as ferramentas já rodaram: a reescrita não pode chamar de novo
+        self.assertIn('- agendar_retomada: Retomada agendada para 18/12/2026 09:00', second.kwargs['system_message'])
+        self.assertIn('- anotar_crm: falhou', second.kwargs['system_message'])
+        self.assertEqual((trace['input_tokens'], trace['output_tokens']), (150, 15))
+        mock_capture.assert_called_once()
+
+    @patch('apps.ai.Claude')
+    @patch('apps.ai.AgnoAgent')
+    def test_generate_reply_drops_rewrite_that_leaks_again(self, mock_agent_cls, mock_claude):
+        mock_agent_cls.return_value.run.return_value.content = 'to=functions.anotar_crm lixo'
+        with patch('apps.ai.sentry_sdk.capture_message'):
+            self.assertEqual(ai.generate_reply(self.agent, [], 'Oi'), '')
+        self.assertEqual(mock_agent_cls.return_value.run.call_count, 2)
 
     @patch('apps.ai.Claude')
     @patch('apps.ai.AgnoAgent')

@@ -69,6 +69,13 @@ ABUSE_PROMPT = (
 )
 
 
+REWRITE_PROMPT = (
+    '\n\nNesta resposta as ferramentas já foram executadas (não estão mais disponíveis e não devem ser citadas). '
+    'O que foi feito:\n{done}\n'
+    'Escreva só a mensagem para o cliente, coerente com isso. Não diga que fez algo que não está nessa lista.'
+)
+
+
 def _tool_names(tools) -> set[str]:
     # função comum (produção) ou Function do Agno (teste no painel)
     return {getattr(t, 'name', None) or getattr(t, '__name__', '') for t in tools or []}
@@ -106,7 +113,8 @@ def _trace_tool(function_name: str, function_call, arguments: dict):
         return function_call(**arguments)
 
 
-def _run(agno_agent: AgnoAgent, *args, trace: dict | None = None, **kwargs) -> str:
+def _run(agno_agent: AgnoAgent, *args, trace: dict | None = None, ran: list | None = None, **kwargs) -> str:
+    """ran: se vier, recebe as ferramentas que a execução chamou (ToolExecution do Agno)."""
     # span do agente no Sentry; as chamadas ao modelo (integração anthropic/openai) entram como filhas
     with sentry_sdk.start_span(
         name=f'invoke_agent {agno_agent.name}',
@@ -125,6 +133,8 @@ def _run(agno_agent: AgnoAgent, *args, trace: dict | None = None, **kwargs) -> s
             trace['input_tokens'] = getattr(result.metrics, 'input_tokens', None)
             trace['output_tokens'] = getattr(result.metrics, 'output_tokens', None)
             trace['duration_ms'] = int((time.monotonic() - started) * 1000)
+        if ran is not None:
+            ran.extend(result.tools or [])
         if result.status == RunStatus.error:
             raise RuntimeError(f'model run failed: {result.content}')
     return result.content or ''
@@ -140,7 +150,9 @@ def _build_model(agent: Agent) -> Claude | OpenAIResponses:
     credential = agent.credential
     model_id = agent.model
     if credential.provider == 'openai':
-        return _Responses(id=model_id, api_key=credential.api_key)
+        # chamadas paralelas vêm num pacote interno (multi_tool_use.parallel) que o gpt às vezes corrompe e
+        # escreve no texto; uma por vez custa mais idas ao modelo, mas não perde ferramenta nem vaza
+        return _Responses(id=model_id, api_key=credential.api_key, parallel_tool_calls=False)
     return Claude(id=model_id, api_key=credential.api_key)
 
 
@@ -200,7 +212,33 @@ def generate_reply(
         tool_hooks=[_trace_tool],
     )
     images = [Image(content=image, mime_type=mime_type)] if image else None
-    return _drop_leaked_tool_args(_run(agno_agent, text, images=images, trace=trace))
+    ran: list = []
+    reply = _run(agno_agent, text, images=images, trace=trace, ran=ran)
+    if LEAK_RE.search(reply):
+        reply = _rewrite_leaked_reply(agent, system_message, history, text, images, ran, trace)
+    return _drop_leaked_tool_args(reply)
+
+
+def _rewrite_leaked_reply(agent: Agent, system_message: str, history: list[dict], text: str, images, ran: list, trace: dict | None) -> str:
+    """O gpt escreveu a chamada de ferramenta no texto: pede de novo só a mensagem, sem ferramentas (as que rodaram
+    não podem rodar outra vez) e dizendo o que de fato foi feito, para ele não prometer o que não aconteceu."""
+    sentry_sdk.capture_message('IA vazou chamada de ferramenta no texto; resposta reescrita', level='warning')
+    done = '\n'.join(
+        f'- {t.tool_name}: {"falhou" if t.tool_call_error else (t.result or "ok")[:300]}' for t in ran
+    ) or '- nenhuma'
+    rewriter = AgnoAgent(
+        name=agent.name,
+        model=_build_model(agent),
+        system_message=system_message + REWRITE_PROMPT.format(done=done),
+        additional_input=[Message(role=m['role'], content=m['content']) for m in history],
+    )
+    extra: dict = {}
+    reply = _run(rewriter, text, images=images, trace=extra)
+    if trace is not None:
+        for key in ('input_tokens', 'output_tokens', 'duration_ms'):
+            if extra.get(key) is not None:
+                trace[key] = (trace.get(key) or 0) + extra[key]
+    return reply
 
 
 def transcribe_audio(content: bytes, mime_type: str) -> str:
